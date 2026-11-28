@@ -227,6 +227,9 @@ Use ordinary prose for non-mathematical arrows or labels.
 
 ## Pseudocode
 
+Load the `pseudocode` skill too: it holds the rules for pseudocode in any
+document. The rules here cover slides.
+
 Write an algorithm as Markdown with inline LaTeX, not as a LaTeX figure, so it
 is set at body size in the deck's fonts and can be edited in `deck.md`.
 
