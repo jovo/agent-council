@@ -5,22 +5,37 @@ description: Rules for writing pseudocode and algorithm descriptions in any docu
 
 # Pseudocode
 
-For pseudocode on a slide, also load the `slides` skill. Its "Pseudocode" section covers slides.
-
-## Before code
+## Checks
 
 - The author confirms an algorithm's pseudocode before its code is written.
+- Check each line against the paper's algorithm and its code. Examples are whether the method updates online or retrains from scratch, how the loss is weighted, and any warm-up phase.
 
 ## Page
 
 - Give each algorithm **Input** and **Output** lines.
-- Number the steps.
 - Write the steps for the default case, such as one sample per time step. Cover other cases in a short note under the algorithm, and keep them out of the steps.
 - Keep each page self-contained: state its inputs and each step in full, even where that repeats another page. The notation table on a docs site is the exception.
 - Use one term per notion, and match the code's function names. For a function named `evaluate_...`, write "evaluate", not "score".
 - Name a class of models by example, such as "for example an MLP", not as a closed list.
 - Refer to a step by its English name, as in learn ($g$), never by its letter alone.
 - Show the reader each step's name once. Put an id that tests use in the page source as a comment, such as `<!-- step: kmeans.assign -->`.
+
+## Layout
+
+- Write an algorithm as Markdown with inline LaTeX, not as a LaTeX figure, so it takes the document's fonts and can be edited in place.
+- Write the steps as a numbered list (`1.`, `2.`).
+- Indent a loop's body as a numbered list under the loop step, also written `1.`, `2.`.
+- Write a loop step as `**for** $t = 1, 2, \ldots$ **do**` and close it with `**end for**`.
+- Start every other step with its role in bold, such as `**learn:**`, `**infer:**`, `**act:**`, or `**warm up:**`.
+- Keep phases as steps in one list, not as separate blocks.
+
+## Steps
+
+- Write the equation each step solves, not a verb for it: `$g = \arg\min_h \sum_{s \le t} (h(s, x_s) - c_s)^2$`, not "regress".
+- Define a quantity on the line that first uses it, as in "with $c_s = -y_s$".
+- Give different quantities different symbols.
+- Use only notation that the document has already introduced.
+- Leave out the algorithm's name, optimizer details (learning rates, minibatches, epochs), and symbols the document never uses.
 
 ## Notation table
 
@@ -43,6 +58,11 @@ For pseudocode on a slide, also load the `slides` skill. Its "Pseudocode" sectio
 ## Comments
 
 - Use comments to contrast a step with the textbook version.
+- Write a comment as inline code, as in `` `# SL: same step, without the time stamp` ``. Code cannot hold rendered math, so write comments in words.
+
+## Differences
+
+- Mark what differs from the baseline method in the accent color: `***word***` for words, and `{\color{#f6c343}…}` inside math (`#2189db` on a slide with `class: invert`).
 
 ## Example
 
@@ -69,11 +89,9 @@ For pseudocode on a slide, also load the `slides` skill. Its "Pseudocode" sectio
 
 **Output:** centers $\mu_1, \ldots, \mu_K$
 
-**for** $t = 1, \ldots, T$ **do**
-
-> 1. **assign:** $z_n \leftarrow \arg\min_k \lVert x_n - \mu_k \rVert^2$ for $n = 1, \ldots, N$
-> 2. **update:** $\mu_k \leftarrow \sum_{n : z_n = k} w_n x_n \big/ \sum_{n : z_n = k} w_n$ for $k = 1, \ldots, K$ `# textbook: unweighted mean`
-
-**end for**
+1. **for** $t = 1, \ldots, T$ **do**
+    1. **assign:** $z_n \leftarrow \arg\min_k \lVert x_n - \mu_k \rVert^2$ for $n = 1, \ldots, N$
+    2. **update:** $\mu_k \leftarrow \sum_{n : z_n = k} w_n x_n \big/ \sum_{n : z_n = k} w_n$ for $k = 1, \ldots, K$ `# textbook: unweighted mean`
+2. **end for**
 
 A cluster with no samples keeps its center.

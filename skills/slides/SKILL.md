@@ -225,33 +225,6 @@ Older decks keep equations as SVG files in `assets/equations/`, with the
 `dvisvgm --zoom=2.1`). Leave them as they are unless asked to convert a deck.
 Use ordinary prose for non-mathematical arrows or labels. 
 
-## Pseudocode
-
-Load the `pseudocode` skill too: it holds the rules for pseudocode in any
-document. The rules here cover slides.
-
-Write an algorithm as Markdown with inline LaTeX, not as a LaTeX figure, so it
-is set at body size in the deck's fonts and can be edited in `deck.md`.
-
-- Steps are a numbered list (`1.`, `2.`). A loop's body is a numbered list
-  indented under the loop step, also written `1.`, `2.`, which the theme
-  letters (a, b, c). Write a loop step as `**for** $t=1,2,\dots$ **do**` and
-  close it with `**end for**`. Start every other step with its role in bold:
-  `**learn:**`, `**infer:**`, `**act:**`, `**warm up:**`. Keep phases as steps
-  in one list, not as separate blocks.
-- Write the equation each step solves, not a verb for it:
-  `$g_i=\arg\min_h\sum_{s\le t}(h(s,x_s)-c_s)^2$`, not "regress". Define a
-  quantity on the line that first uses it ("with $c_s=-y_s$"). Give different
-  quantities different symbols.
-- Use only notation that earlier slides introduce. Leave out the algorithm's
-  name, optimizer details (learning rates, minibatches, epochs), and symbols
-  the talk never uses.
-- Comments are inline code, `` `# SL: same step, without the time stamp` ``, which the
-  theme draws in small grey monospace. Code cannot hold rendered math, so
-  write comments in words.
-- Mark what differs from the baseline method in accent: `***word***` for
-  words, `{\color{#f6c343}…}` inside math (`#2189db` with `class: invert`).
-
 ## Design schematic: contrasts
 
 Every slide that establishes a binary contrast uses `<div class="cols
@@ -345,8 +318,8 @@ and inspect every slide after changing shared typography.
   percent of the allotted time. One point per slide.
 - No more than two consecutive content slides without a figure or image.
 - A plain list carries at most three items. Longer parallel content goes in
-  `cols`. Pseudocode is exempt, since its steps are a sequence, not parallel
-  items.
+  `cols`. Pseudocode (the `pseudocode` skill) is exempt, since its steps are a
+  sequence, not parallel items.
 - End a talk with an acknowledgements slide that shows the people involved,
   with photos.
 - Titles and section dividers use sentence case: capitalize only the first
@@ -414,9 +387,6 @@ and inspect every slide after changing shared typography.
 
 ## Process
 
-- Before a pseudocode slide is done, check each line against the paper's
-  algorithm and its code, for example whether the method updates online or
-  retrains from scratch, how the loss is weighted, and any warm-up phase.
 - Speaker scripts (for example `companion.md`) change only when the user asks,
   even when slides are reordered or removed.
 - Do not build PDFs (or PNG exports) of a deck unless the user asks. The
