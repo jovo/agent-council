@@ -3780,6 +3780,12 @@ class FigureTests(unittest.TestCase):
         cursor = self.run_call("cursor", imgs)
         self.assertEqual(cursor[cursor.index("--workspace") + 1], str(self.tmp / "figures"))
         self.assertNotIn("--add-dir", self.run_call("claude", None))
+        agy = self.run_call("agy", imgs)  # Gemini stays on agy, never cursor-agent
+        self.assertEqual(agy[agy.index("--add-dir") + 1], str(self.tmp / "figures"))
+        self.assertNotIn("read_file(*)", agy[agy.index("--settings") + 1])
+        plain = self.run_call("agy", None)
+        self.assertNotIn("--add-dir", plain)
+        self.assertIn("read_file(*)", plain[plain.index("--settings") + 1])
 
     @unittest.skipUnless(shutil.which("sips"), "sips is macOS only")
     def test_large_images_get_tiles_and_small_ones_do_not(self):

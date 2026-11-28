@@ -85,8 +85,7 @@ reader cannot decode. Figure
 findings quote the caption or a citing sentence, so they are placed and applied
 like any other. Voters and the mediator get the images of the figures they
 judge. Codex gets the images attached, Claude opens them with Read, and
-cursor-agent works in their folder. agy cannot open files, so a reviewer on agy
-uses cursor-agent for this. The review's header and the notes file's closing
+agy and cursor-agent get their folder. The review's header and the notes file's closing
 section say how many figures were reviewed and by whom. They also name any
 reviewer that could not open them. Pass that line on when you report the
 review. Only the first 40 figures are reviewed.
