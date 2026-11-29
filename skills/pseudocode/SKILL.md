@@ -67,16 +67,17 @@ description: Rules for writing pseudocode and algorithm descriptions in any docu
 
 ## Math that renders in Markdown
 
-Markdown viewers, such as the Claude app's file pane, handle Markdown escapes and emphasis before the math renderer sees the text. Many formulas then fail to render. Write pseudocode in Markdown so that every formula renders:
+The Claude app guesses which `$...$` spans are math and shows the rest as plain text, so valid LaTeX often fails to render. The rules below are documented in yahya-tamur/claude-latex-check (MIT) and in anthropics/claude-code issues 94787 and 102139. Before showing a Markdown file with math, run `python3 ~/.claude/skills/pseudocode/scripts/math_lint.py FILE.md`, and fix every line it reports.
 
-- Keep each inline formula short. Split a long expression into short formulas joined by words, as in "the sum over $\Delta = 1, \ldots, r$ of $\tilde w_\Delta$ times $\ell(f(x_s), y_s)$".
-- Say a mean or a sum over a set in words, over an index set: "the mean over $s \in \mathcal A$ of $\ell(f(x_s), y_s)$", not a fraction over a set size.
-- Put no `|` in inline math: no set sizes and no absolute values. Say "the number of steps in $\mathcal A$", or give the count its own symbol.
-- Use no backslash before punctuation, such as `\,`, `\;`, `\{` or `\}`. Write `\lbrace` and `\rbrace`, and drop thin spaces.
-- Do not use `\lvert`, `\rvert` or `\setminus` inline. Say "the other steps form $\mathcal A$".
-- Write a superscript star as `^{\ast}`, never a bare `^*`.
-- Put no display math (`$$`) inside a list item: the viewer prints it as raw text. Display math at the top level renders.
-- Do not use backtick math, `` $`...`$ ``.
+- Keep each inline formula to at most 60 characters, on one line. Split a longer one into short formulas joined by words, as in "the sum over $\Delta = 1, \ldots, r$ of $\tilde w_{\Delta}$ times $\ell(f(x_{s}), y_{s})$".
+- Brace every subscript and superscript: $x_{s}$, $w_{\Delta}$, $\theta^{(e)}$, never $x_s$.
+- Put a `\command`, or one of `= + - < > ^ _`, in each formula, unless it is a single letter or a function of letters such as $f(x)$.
+- Do not start a formula with a digit, `(` or `[`: write $\delta = 10^{-4}$, $s = 1, \ldots, t$ and $\left(x_{t}, y_{t}\right)$.
+- Do not end a formula with an operator.
+- Keep words of four or more letters inside braces, as in $\mathrm{fit}$.
+- Put no `*` in math (write `\ast`), no backslash before punctuation such as `\,`, `\{` or `\|` (write `\lbrace`, `\rbrace`, `\Vert`), and no `|` in a table cell (write `\vert`).
+- Before the opening `$` put only a space, `(` or `[`, and after the closing `$` only a space or `.,;:!?)`.
+- Put display math, `$$...$$`, in its own paragraph with blank lines around it. Never use `\(...\)` or `\[...\]`.
 - For exact typesetting, build a PDF with the `pdf` skill.
 
 ## Example
