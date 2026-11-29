@@ -27,22 +27,34 @@ ESCAPED_PUNCTUATION = re.compile(r"\\[{}|,;:!#]")
 
 
 def strip_code(text: str) -> str:
-    """Blank out fenced code and inline code, keeping line positions."""
-    out, fence = [], False
+    """Blank out fenced code and inline code, keeping line positions.
+
+    A fence closes only on the marker that opened it, and inline code may
+    use any run of backticks.
+    """
+    out, fence = [], ""
     for line in text.split("\n"):
-        if line.lstrip().startswith(("```", "~~~")):
-            fence = not fence
+        marker = re.match(r"\s*(`{3,}|~{3,})", line)
+        if marker and (not fence or line.lstrip().startswith(fence)):
+            fence = "" if fence else marker[1]
             out.append("")
             continue
-        out.append("" if fence else re.sub(r"`[^`]*`", lambda m: " " * len(m[0]), line))
+        blank = re.sub(r"(`+)(?:(?!\1).)*\1", lambda m: " " * len(m[0]), line)
+        out.append("" if fence else blank)
     return "\n".join(out)
+
+
+def escaped(line: str, i: int) -> bool:
+    """Whether the character at ``i`` follows an odd run of backslashes."""
+    run = len(line[:i]) - len(line[:i].rstrip("\\"))
+    return run % 2 == 1
 
 
 def inline_spans(line: str) -> list[tuple[int, int]]:
     """Positions of each $...$ span, as the app's scan would open and close it."""
     spans, i = [], 0
     while i < len(line):
-        if line[i] == "$" and (i == 0 or line[i - 1] != "\\"):
+        if line[i] == "$" and not escaped(line, i):
             if line.startswith("$$", i):
                 i += 2
                 continue
@@ -51,15 +63,16 @@ def inline_spans(line: str) -> list[tuple[int, int]]:
                 while j < len(line):
                     if (
                         line[j] == "$"
-                        and line[j - 1] != "\\"
+                        and not escaped(line, j)
                         and not line[j - 1].isspace()
                         and not (j + 1 < len(line) and line[j + 1].isdigit())
                     ):
                         spans.append((i, j))
                         break
                     j += 1
-                i = j + 1
-                continue
+                if j < len(line):
+                    i = j + 1
+                    continue
         i += 1
     return spans
 
@@ -87,7 +100,7 @@ def problems(tex: str, before: str, after: str, in_table: bool) -> list[str]:
     simple = re.fullmatch(r"[A-Za-z]|[A-Za-z]\([A-Za-z0-9, ]+\)", body)
     if not simple and not re.search(r"\\[A-Za-z]|[=+\-<>^_]", body):
         found.append("needs a \\command or one of = + - < > ^ _")
-    if re.search(r"[\^_](?!\{)", body):
+    if re.search(r"(?<!\\)[\^_](?!\{)", body):
         found.append("unbraced subscript or superscript")
     if re.search(r"[A-Za-z]{4,}", letters_outside_braces(body)):
         found.append("a word of four or more letters outside braces")
@@ -109,8 +122,16 @@ def check(path: Path) -> list[str]:
     lines = strip_code(path.read_text()).split("\n")
     report = []
     for n, line in enumerate(lines, 1):
-        if "$$" in line and line.strip() != "$$" and not re.fullmatch(r"\s*\$\$.+\$\$\s*", line):
+        one_line = re.fullmatch(r"\s*\$\$.+\$\$\s*", line)
+        if "$$" in line and line.strip() != "$$" and not one_line:
             report.append(f"{path}:{n}: $$ inside a line of text: put display math in its own paragraph")
+        if one_line:
+            above = lines[n - 2].strip() if n > 1 else ""
+            below = lines[n].strip() if n < len(lines) else ""
+            if above or below:
+                report.append(f"{path}:{n}: put a blank line before and after display math")
+        if re.search(r"(?<!\\)\\[()\[\]]", line):
+            report.append(f"{path}:{n}: \\( \\) or \\[ \\] math: use $...$ or $$...$$")
         in_table = line.lstrip().startswith("|")
         for start, end in inline_spans(line):
             tex = line[start + 1 : end]
