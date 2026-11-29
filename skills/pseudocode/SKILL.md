@@ -62,7 +62,23 @@ description: Rules for writing pseudocode and algorithm descriptions in any docu
 
 ## Differences
 
-- Mark what differs from the baseline method in the accent color: `***word***` for words, and `{\color{#f6c343}…}` inside math (`#2189db` on a slide with `class: invert`).
+- In a slide deck or a PDF, mark what differs from the baseline method in the accent color: `***word***` for words, and `{\color{#f6c343}…}` inside math (`#2189db` on a slide with `class: invert`).
+- In Markdown read in an app or on a docs site, mark a step that differs with "(differs)" in its label, as in `**validate (differs):**`. Say once above the steps what the tag means. Do not wrap math in bold or italics, and do not color it.
+
+## Math that renders in Markdown
+
+The Claude app guesses which `$...$` spans are math and shows the rest as plain text, so valid LaTeX often fails to render. The rules below are documented in yahya-tamur/claude-latex-check (MIT) and in anthropics/claude-code issues 94787 and 102139. Before showing a Markdown file with math, run `python3 ~/.claude/skills/pseudocode/scripts/math_lint.py FILE.md`, and fix every line it reports.
+
+- Keep the text between the two `$` of each inline formula to at most 60 characters, on one line. Split a longer formula into short formulas joined by words. For example: "the sum over $\Delta = 1, \ldots, r$ of $\tilde w_{\Delta}$ times $\ell(f(x_{s}), y_{s})$".
+- Brace every subscript and superscript: $x_{s}$, $w_{\Delta}$, $\theta^{(e)}$, never $x_s$.
+- Put a `\command`, or one of `= + - < > ^ _`, in each formula, unless it is a single letter or a function of letters such as $f(x)$.
+- Do not start a formula with a digit, `(` or `[`: write $\delta = 10^{-4}$, $s = 1, \ldots, t$ and $\left(x_{t}, y_{t}\right)$.
+- Do not end a formula with an operator.
+- Keep words of four or more letters inside braces, as in $\mathrm{fit}$.
+- Put no `*` in math (write `\ast`), and no `|` in a table cell (write `\vert`). Put no backslash before punctuation such as `\,`, `\{` or `\|` (write `\lbrace`, `\rbrace`, `\Vert`).
+- Before the opening `$` put only a space, `(` or `[`, and after the closing `$` only a space or `.,;:!?)`.
+- Put display math, `$$...$$`, in its own paragraph with blank lines around it. Never use `\(...\)` or `\[...\]`.
+- For exact typesetting, build a PDF with the `pdf` skill.
 
 ## Example
 
