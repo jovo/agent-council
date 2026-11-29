@@ -62,7 +62,22 @@ description: Rules for writing pseudocode and algorithm descriptions in any docu
 
 ## Differences
 
-- Mark what differs from the baseline method in the accent color: `***word***` for words, and `{\color{#f6c343}…}` inside math (`#2189db` on a slide with `class: invert`).
+- In a slide deck or a PDF, mark what differs from the baseline method in the accent color: `***word***` for words, and `{\color{#f6c343}…}` inside math (`#2189db` on a slide with `class: invert`).
+- In Markdown read in an app or on a docs site, mark a step that differs with "(differs)" in its label, as in `**validate (differs):**`, and say once above the steps what the tag means. Do not wrap math in bold or italics, and do not color it.
+
+## Math that renders in Markdown
+
+Markdown viewers, such as the Claude app's file pane, handle Markdown escapes and emphasis before the math renderer sees the text. Many formulas then fail to render. Write pseudocode in Markdown so that every formula renders:
+
+- Keep each inline formula short. Split a long expression into short formulas joined by words, as in "the sum over $\Delta = 1, \ldots, r$ of $\tilde w_\Delta$ times $\ell(f(x_s), y_s)$".
+- Say a mean or a sum over a set in words, over an index set: "the mean over $s \in \mathcal A$ of $\ell(f(x_s), y_s)$", not a fraction over a set size.
+- Put no `|` in inline math: no set sizes and no absolute values. Say "the number of steps in $\mathcal A$", or give the count its own symbol.
+- Use no backslash before punctuation, such as `\,`, `\;`, `\{` or `\}`. Write `\lbrace` and `\rbrace`, and drop thin spaces.
+- Do not use `\lvert`, `\rvert` or `\setminus` inline. Say "the other steps form $\mathcal A$".
+- Write a superscript star as `^{\ast}`, never a bare `^*`.
+- Put no display math (`$$`) inside a list item: the viewer prints it as raw text. Display math at the top level renders.
+- Do not use backtick math, `` $`...`$ ``.
+- For exact typesetting, build a PDF with the `pdf` skill.
 
 ## Example
 
