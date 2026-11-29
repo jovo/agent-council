@@ -168,6 +168,7 @@ They go into `decisions.json` in the runs folder, per file. A decline lasts whil
   - `figures`: making, styling, captioning, and sourcing figures. Reviews apply it.
   - `documents`: equations, citations, and tables in Markdown. Reviews apply it.
   - `papers-and-proposals`: structuring papers, grants, summaries, and rebuttals, from Mensh and Kording, "Ten simple rules for structuring papers" (*PLOS Computational Biology*, 2017, [doi:10.1371/journal.pcbi.1005619](https://doi.org/10.1371/journal.pcbi.1005619)), and the posts at [bitsandbrains.io](https://bitsandbrains.io/).
+  - `pseudocode`: notation, steps, and comments for algorithms in any document.
   - `pdf` and `slides`: building PDFs and Marp decks in the house style.
   - `prfaq`: a line-by-line checklist for writing and reviewing Amazon-style PR/FAQs, including platform launches.
   - `plain-words`: propose edits that keep a draft to common English words (NGSL 1.2, the Oxford 3000, and xkcd's Simple Writer list) and short sentences. Its checker installs as `plain-words`. `plain-words sentences FILE` lists each sentence over 25 words.
