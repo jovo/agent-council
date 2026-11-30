@@ -112,6 +112,9 @@ each agent's work isolated until it merges.
   has reviewed it. I merge unless I say otherwise. In a repository with only
   a manuscript or notes and no CI, the issue and the second lab's review are
   optional. Still ask me before merging.
+- Before running code for results, have a model from a different lab
+  review it, and fix what it finds. Results from unreviewed code are not
+  committed or reported.
 - Keep runtime state inside your worktree: point shared state directories
   (run folders, caches, databases) at a folder in the worktree, and run any
   server on a free port.
