@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Review a GitHub pull request with a model from another lab, under a watchdog.
 
-Usage: pr-review PR [--repo-dir DIR] [--reviewer codex|gemini] [--no-post]
+Usage: pr-review PR [--reviewer codex|gemini] [--no-post]
 
-PR is a URL or owner/repo#N. The script checks out the PR's head in a
-temporary worktree of DIR (default: the current directory), runs the reviewer
+PR is a URL or owner/repo#N. The script keeps its own clone of each
+repository under its state folder, checks out the PR's head in a temporary
+worktree of that clone, runs the reviewer
 read-only there with the diff in its prompt, and posts the review as a PR
 comment with the label reviewed-codex or reviewed-gemini. A Claude-written PR
 gets Codex, a Codex-written PR gets Gemini (agy), anything else Codex.
@@ -13,8 +14,9 @@ The watchdog is the point. The reviewer's stdin is /dev/null, since
 `codex exec` waits forever on an open stdin. A Codex run that has not printed
 its session header within --startup seconds, or that makes no progress (its
 output and its session log stay unchanged) for --stall seconds, is killed and
-retried once. Past --timeout in all, it is killed too. If both tries fail, the
-PR gets a comment that says why and the label review-failed.
+retried once. Past --timeout in all, it is killed too. If both tries fail, or
+the script fails before the reviewer runs, the PR gets a comment that says
+why and the label review-failed.
 
 pr-review-hook queues this script in the pueue group "reviews".
 """
@@ -196,10 +198,29 @@ def ensure_label(repo: str, name: str) -> None:
     gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc, "--force", check=False)
 
 
+def clone_of(repo: str) -> Path:
+    """This script's own clone of repo, made on first use and fetched after."""
+    path = STATE / "clones" / repo
+    if not (path / ".git").exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        gh("repo", "clone", repo, str(path), "--", "-q", "--filter=blob:none", "--no-checkout")
+    subprocess.run(["git", "-C", str(path), "worktree", "prune"], stdin=subprocess.DEVNULL)
+    return path
+
+
+def post(repo: str, number: int, body: str, label: str, box: Path) -> None:
+    (box / "comment.md").write_text(body)
+    gh("pr", "comment", str(number), "--repo", repo, "--body-file", str(box / "comment.md"))
+    ensure_label(repo, label)
+    gh("pr", "edit", str(number), "--repo", repo, "--add-label", label, check=False)
+    for stale in (n for n in LABELS if n != label):
+        gh("pr", "edit", str(number), "--repo", repo, "--remove-label", stale, check=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("pr")
-    ap.add_argument("--repo-dir", default=os.getcwd())
+    ap.add_argument("--repo-dir", help=argparse.SUPPRESS)  # ignored, kept for old queued tasks
     ap.add_argument("--reviewer", choices=["codex", "gemini"])
     ap.add_argument("--no-post", action="store_true", help="print the review, post nothing")
     ap.add_argument("--startup", type=float, default=120)
@@ -208,6 +229,20 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     repo, number = parse_ref(a.pr)
+    STATE.mkdir(parents=True, exist_ok=True)
+    box = Path(tempfile.mkdtemp(prefix=f"pr-review-{number}-", dir=STATE))
+    try:
+        return review(a, repo, number, box)
+    except Exception as e:  # say so on the PR, never fail silently
+        log(f"failed: {e!r}")
+        if not a.no_post:
+            post(repo, number, f"**Cross-lab review failed** before a review was written: `{e!r}`.\n\n"
+                 f"Logs: `{box}` on the machine that ran it. Rerun with `pr-review {repo}#{number}`.\n",
+                 "review-failed", box)
+        return 1
+
+
+def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
     ref = f"{repo}#{number}"
     info = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json",
                          "title,body,baseRefName,headRefName,headRefOid,commits,state"))
@@ -225,11 +260,10 @@ def main(argv: list[str] | None = None) -> int:
     prompt = PROMPT.format(ref=ref, title=info["title"], body=info["body"] or "(none)",
                            base=info["baseRefName"], diff=diff)
 
-    STATE.mkdir(parents=True, exist_ok=True)
-    git = ["git", "-C", a.repo_dir]
-    subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head", info["baseRefName"]],
+    git = ["git", "-C", str(clone_of(repo))]
+    subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head",
+                    f"+refs/heads/{info['baseRefName']}:refs/remotes/origin/{info['baseRefName']}"],
                    check=True, stdin=subprocess.DEVNULL)
-    box = Path(tempfile.mkdtemp(prefix=f"pr-review-{number}-", dir=STATE))
     work = box / "checkout"
     subprocess.run([*git, "worktree", "add", "-q", "--detach", str(work), sha], check=True, stdin=subprocess.DEVNULL)
     try:
@@ -254,15 +288,10 @@ def main(argv: list[str] | None = None) -> int:
         body = (f"**{name} review failed** for {sha[:7]}, after two tries: {outcome.reason}.\n\n"
                 f"Logs: `{box}` on the machine that ran it. Rerun with `pr-review {ref}`.\n")
         label = "review-failed"
-    (box / "comment.md").write_text(body)
     if a.no_post:
         print(body)
         return 0 if outcome.ok else 1
-    gh("pr", "comment", str(number), "--repo", repo, "--body-file", str(box / "comment.md"))
-    ensure_label(repo, label)
-    gh("pr", "edit", str(number), "--repo", repo, "--add-label", label, check=False)
-    for stale in (n for n in LABELS if n != label):
-        gh("pr", "edit", str(number), "--repo", repo, "--remove-label", stale, check=False)
+    post(repo, number, body, label, box)
     log(f"posted the {'review' if outcome.ok else 'failure'} on {ref}, label {label}")
     return 0 if outcome.ok else 1
 

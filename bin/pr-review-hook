@@ -85,7 +85,7 @@ def main() -> int:
     else:
         script = Path(__file__).resolve().with_name("pr-review")
         r = subprocess.run(["pueue", "add", "-g", GROUP, "-l", name, "-w", cwd, "-p", "--",
-                            str(script), url, "--repo-dir", cwd],
+                            str(script), url],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
         if r.returncode:
             return 0

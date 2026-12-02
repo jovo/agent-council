@@ -111,6 +111,24 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pr.pick_reviewer("", "codex/fix-thing", []), "gemini")
         self.assertEqual(pr.pick_reviewer("", "feature", []), "codex")
 
+    def test_a_crash_before_the_review_is_posted(self):
+        posted = []
+        saved = pr.gh, pr.post, pr.STATE
+
+        def broken(*a, **k):
+            raise RuntimeError("gh pr view failed")
+
+        pr.gh, pr.STATE = broken, Path(tempfile.mkdtemp())
+        pr.post = lambda repo, n, body, label, box: posted.append((repo, n, label, body))
+        try:
+            self.assertEqual(pr.main(["o/r#5"]), 1)
+            self.assertEqual(pr.main(["o/r#5", "--no-post"]), 1)
+        finally:
+            pr.gh, pr.post, pr.STATE = saved
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0][:3], ("o/r", 5, "review-failed"))
+        self.assertIn("gh pr view failed", posted[0][3])
+
     def test_hook_triggers(self):
         self.assertEqual(hook.wants_review('gh pr create --title "a; b" --body-file x'), "create")
         self.assertEqual(hook.wants_review("cd repo && gh pr create --fill"), "create")
