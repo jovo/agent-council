@@ -229,6 +229,17 @@ def repo_lock(repo: str):
         yield
 
 
+@contextlib.contextmanager
+def pr_lock(repo: str, number: int):
+    """Hold a lock on one PR from its label check through posting, so two runs
+    started together cannot both review it."""
+    lock = STATE / "locks" / f"{repo}#{number}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def clone_of(repo: str) -> Path:
     """This script's own full clone of repo, made on first use. Call under repo_lock.
 
@@ -269,7 +280,8 @@ def main(argv: list[str] | None = None) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     box = Path(tempfile.mkdtemp(prefix=f"pr-review-{number}-", dir=STATE))
     try:
-        return review(a, repo, number, box)
+        with pr_lock(repo, number):
+            return review(a, repo, number, box)
     except Exception as e:  # say so on the PR, never fail silently
         log(f"failed: {e!r}")
         if a.no_post:

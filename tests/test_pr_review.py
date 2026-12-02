@@ -270,3 +270,24 @@ class OneReview(unittest.TestCase):
         for labels in ([], ["review-failed"]):
             code, _ = self.run_with_labels(labels)
             self.assertEqual(code, 1)  # went past the check and hit the stub's stop
+
+    def test_pr_lock_serializes_one_pr(self):
+        saved = pr.STATE
+        pr.STATE = tmpdir(self)
+        order = []
+
+        def hold(tag):
+            with pr.pr_lock("o/r", 5):
+                order.append(f"{tag} in")
+                time.sleep(0.2)
+                order.append(f"{tag} out")
+
+        try:
+            ts = [threading.Thread(target=hold, args=(t,)) for t in "ab"]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        finally:
+            pr.STATE = saved
+        self.assertEqual([o.split()[1] for o in order], ["in", "out", "in", "out"])
