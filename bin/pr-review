@@ -97,7 +97,9 @@ def parse_ref(pr: str) -> tuple[str, int]:
     return m.group(1), int(m.group(2))
 
 
-CODEX_MARK = re.compile(r"Generated (with|by) \[?(OpenAI )?Codex|Co-Authored-By: (OpenAI )?Codex", re.I)
+# Footer lines only, so text that quotes a footer does not count.
+CODEX_MARK = re.compile(r"^\W*Generated (with|by) \[?(OpenAI )?Codex|^Co-Authored-By: (OpenAI )?Codex",
+                        re.I | re.M)
 
 
 def pick_reviewer(body: str, branch: str, commits: list[str]) -> str:

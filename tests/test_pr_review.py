@@ -151,6 +151,9 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pr.pick_reviewer("Generated with [Claude Code]", "codex/x", []), "gemini")
         # A Claude PR that only talks about Codex stays with Codex.
         self.assertEqual(pr.pick_reviewer("Gemini for a Codex-written PR", "feature", []), "codex")
+        self.assertEqual(pr.pick_reviewer("🤖 Generated with [Codex](https://openai.com/codex)", "x", []), "gemini")
+        quote = "From the Codex review: a 'Generated with [Codex]' footer picked Codex."
+        self.assertEqual(pr.pick_reviewer("Generated with [Claude Code]", "x", [quote]), "codex")
         self.assertEqual(pr.pick_reviewer("", "feature", []), "codex")
 
     def test_a_crash_before_the_review_is_posted(self):
