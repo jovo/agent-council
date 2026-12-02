@@ -130,6 +130,28 @@ class Parsing(unittest.TestCase):
         self.assertEqual(posted[0][:3], ("o/r", 5, "review-failed"))
         self.assertIn("gh pr view failed", posted[0][3])
 
+    def test_repo_lock_serializes(self):
+        import threading
+        saved = pr.STATE
+        pr.STATE = Path(tempfile.mkdtemp())
+        order = []
+
+        def hold(tag):
+            with pr.repo_lock("o/r"):
+                order.append(tag + "+")
+                time.sleep(0.3)
+                order.append(tag + "-")
+
+        try:
+            ts = [threading.Thread(target=hold, args=(t,)) for t in "ab"]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        finally:
+            pr.STATE = saved
+        self.assertIn(order, (["a+", "a-", "b+", "b-"], ["b+", "b-", "a+", "a-"]))
+
     def test_hook_triggers(self):
         self.assertEqual(hook.wants_review('gh pr create --title "a; b" --body-file x'), "create")
         self.assertEqual(hook.wants_review("cd repo && gh pr create --fill"), "create")

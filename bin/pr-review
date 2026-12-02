@@ -23,6 +23,8 @@ pr-review-hook queues this script in the pueue group "reviews".
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -199,8 +201,18 @@ def ensure_label(repo: str, name: str) -> None:
     gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc, "--force", check=False)
 
 
+@contextlib.contextmanager
+def repo_lock(repo: str):
+    """Hold a lock on this script's clone of repo, so two reviews do not race in it."""
+    lock = STATE / "clones" / f"{repo}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def clone_of(repo: str) -> Path:
-    """This script's own clone of repo, made on first use and fetched after."""
+    """This script's own clone of repo, made on first use. Call under repo_lock."""
     path = STATE / "clones" / repo
     if not (path / ".git").exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -261,12 +273,14 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
     prompt = PROMPT.format(ref=ref, title=info["title"], body=info["body"] or "(none)",
                            base=info["baseRefName"], diff=diff)
 
-    git = ["git", "-C", str(clone_of(repo))]
-    subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head",
-                    f"+refs/heads/{info['baseRefName']}:refs/remotes/origin/{info['baseRefName']}"],
-                   check=True, stdin=subprocess.DEVNULL)
     work = box / "checkout"
-    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(work), sha], check=True, stdin=subprocess.DEVNULL)
+    with repo_lock(repo):
+        git = ["git", "-C", str(clone_of(repo))]
+        subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head",
+                        f"+refs/heads/{info['baseRefName']}:refs/remotes/origin/{info['baseRefName']}"],
+                       check=True, stdin=subprocess.DEVNULL)
+        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(work), sha],
+                       check=True, stdin=subprocess.DEVNULL)
     try:
         outcome = Outcome(False, "not run")
         for attempt in (1, 2):
@@ -279,7 +293,8 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
                 break
             log(f"attempt {attempt} failed: {outcome.reason}")
     finally:
-        subprocess.run([*git, "worktree", "remove", "--force", str(work)], stdin=subprocess.DEVNULL)
+        with repo_lock(repo):
+            subprocess.run([*git, "worktree", "remove", "--force", str(work)], stdin=subprocess.DEVNULL)
 
     name = {"codex": "Codex", "gemini": "Gemini"}[reviewer]
     if outcome.ok:
