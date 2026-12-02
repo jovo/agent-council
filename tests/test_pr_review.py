@@ -291,3 +291,37 @@ class OneReview(unittest.TestCase):
         finally:
             pr.STATE = saved
         self.assertEqual([o.split()[1] for o in order], ["in", "out", "in", "out"])
+
+class PromptTest(unittest.TestCase):
+    def test_inlines_diff_description_and_rules(self):
+        work = tmpdir(self)
+        (work / "AGENTS.md").write_text("Rule: no {braces} lost.\n")
+        (work / "CLAUDE.md").write_text("@AGENTS.md\n")
+        p = pr.build_prompt("o/r#1", "T", work, "main", "Fixes {x}.", "+a = {1}\n", work / "pr.diff")
+        self.assertIn("Fixes {x}.", p)
+        self.assertIn("Rule: no {braces} lost.", p)
+        self.assertNotIn("### CLAUDE.md", p)  # an import-only file adds nothing
+        self.assertIn("```diff\n+a = {1}\n```", p)
+
+    def test_long_diff_points_to_file(self):
+        work = tmpdir(self)
+        p = pr.build_prompt("o/r#1", "T", work, "main", "", "x" * (pr.MAX_PROMPT + 1), work / "pr.diff")
+        self.assertIn(str(work / "pr.diff"), p)
+        self.assertNotIn("x" * 1000, p)
+        self.assertIn("(no description)", p)
+        self.assertIn("(none)", p)
+
+    def test_long_body_moves_the_diff_out(self):
+        work = tmpdir(self)
+        p = pr.build_prompt("o/r#1", "T", work, "main", "é" * 200_000, "y" * 150_000, work / "pr.diff")
+        self.assertLessEqual(len(p.encode()), pr.MAX_PROMPT)
+        self.assertIn(str(work / "pr.diff"), p)
+
+    def test_rules_outside_the_checkout_are_skipped(self):
+        work, outside = tmpdir(self), tmpdir(self)
+        (outside / "secret").write_text("PRIVATE KEY")
+        (work / "AGENTS.md").symlink_to(outside / "secret")
+        (work / "CLAUDE.md").write_text("Real rule.")
+        p = pr.build_prompt("o/r#1", "T", work, "main", "", "+a\n", work / "pr.diff")
+        self.assertNotIn("PRIVATE KEY", p)
+        self.assertIn("Real rule.", p)

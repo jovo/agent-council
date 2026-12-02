@@ -6,7 +6,8 @@ Usage: pr-review PR [--reviewer codex|gemini] [--no-post]
 PR is a URL or owner/repo#N. The script keeps its own clone of each
 repository under its state folder and checks out the PR's head in a
 temporary worktree of that clone. It writes the PR's description and diff to
-files beside the checkout and points the reviewer at them. The reviewer runs
+files beside the checkout, and puts them in the prompt with the repository's
+AGENTS.md and CLAUDE.md, so the reviewer starts with what it needs. The reviewer runs
 read-only. The script posts the review as a PR comment with the label
 reviewed-codex or reviewed-gemini. A Codex-written PR gets Gemini (agy), and
 any other PR gets Codex.
@@ -59,17 +60,68 @@ LABELS = {
 PROMPT = """You are reviewing pull request {ref} as a model from a different lab than its author.
 Its title is: {title}
 
-The PR's head is checked out at {work}. Its description is in {about}, and its full
-diff against {base} is in {diff}. Read both files first. Then read the repository's
-AGENTS.md and CLAUDE.md in the checkout, if present, for its rules, and any source
-file you need. Do not edit any file.
+The PR's head is checked out at {work}. Do not edit any file. Its description, its
+diff against {base}, and the repository's agent rules are below. Read a source file
+only when the diff alone does not settle a question.
 
 Look for correctness bugs first: code that fails, gives wrong results, or silently
 misbehaves, and tests that do not test what they claim. Then broken repository rules.
 Then nits. Report numbered findings. Give each one a file:line, with the path relative to the
 repository root, a severity (bug, risk
 or nit), and a concrete failure scenario. If you find nothing, say so plainly in one line.
+
+## Description
+
+{about}
+
+## Repository rules
+
+{rules}
+
+## Diff
+
+{diff}
 """
+# Bytes of prompt passed as one argument. macOS caps argv plus the environment at 1 MiB.
+MAX_PROMPT = 500_000
+MAX_RULES = 50_000  # characters per rules file; with a PR body of at most 65,536, a prompt
+# without its diff stays under MAX_PROMPT
+RULE_FILES = ("AGENTS.md", "CLAUDE.md")
+
+
+def repo_rules(work: Path) -> str:
+    """AGENTS.md and CLAUDE.md from the checkout, skipping a file that only imports another.
+
+    A file that resolves outside the checkout, as a symlink can, is skipped, so a PR
+    cannot pull a file from the host into the prompt.
+    """
+    root = work.resolve()
+    parts = []
+    for name in RULE_FILES:
+        f = work / name
+        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(root):
+            continue
+        text = f.read_text(errors="replace").strip()
+        if re.fullmatch(r"(@\S+\s*)+", text):
+            continue
+        if len(text) > MAX_RULES:
+            text = text[:MAX_RULES] + f"\n\n(cut at {MAX_RULES:,} characters. The rest is in {f}.)"
+        parts.append(f"### {name}\n\n{text}")
+    return "\n\n".join(parts) or "(none)"
+
+
+def build_prompt(ref: str, title: str, work: Path, base: str, body: str, diff: str, diff_file: Path) -> str:
+    """The reviewer's prompt, with the diff, description and rules inline so it need not read them.
+
+    When the whole prompt would pass MAX_PROMPT bytes, the diff stays in its file.
+    """
+    fields = dict(ref=ref, title=title, work=work, base=base, about=body or "(no description)",
+                  rules=repo_rules(work))
+    prompt = PROMPT.format(diff=f"```diff\n{diff.rstrip()}\n```", **fields)
+    if len(prompt.encode()) <= MAX_PROMPT:
+        return prompt
+    return PROMPT.format(diff=f"(The diff is {len(diff):,} characters, too long to include. "
+                              f"Read it from {diff_file}.)", **fields)
 
 
 def log(msg: str) -> None:
@@ -329,8 +381,7 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
         diff = git(work, "diff", f"origin/{base}...HEAD")
         (box / "pr.diff").write_text(diff)
         (box / "pr-description.md").write_text(info["body"] or "(no description)")
-        prompt = PROMPT.format(ref=ref, title=info["title"], work=work, about=box / "pr-description.md",
-                               diff=box / "pr.diff", base=base)
+        prompt = build_prompt(ref, info["title"], work, base, info["body"] or "", diff, box / "pr.diff")
         outcome = Outcome(False, "not run")
         for attempt in (1, 2):
             out, err = box / f"review-{attempt}.md", box / f"review-{attempt}.err"
