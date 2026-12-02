@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Claude Code PostToolUse hook: queue a cross-lab review when a PR opens.
+
+Reads the hook's JSON on stdin. After a Bash call that ran `gh pr create` or
+`gh pr ready`, it finds the PR in what gh printed on success: the URL that
+`gh pr create` prints on stdout, or the line `gh pr ready` prints. It asks
+GitHub whether that PR is open and not a draft, rather than parsing the shell
+command. If so, it queues `pr-review` in the pueue group "reviews", unless a
+review of the PR is already queued or running. It then tells the session the
+review is queued, so the session does not run its own. It never blocks the
+tool call: on any error it says nothing.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+GROUP = "reviews"
+PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+READY = re.compile(r"([\w.-]+/[\w.-]+)#(\d+) is marked as .ready", re.I)
+# gh pr create or ready at the start of a command, after a shell operator, or inside $( ).
+CALL = re.compile(r"(?:^|[;&|(\n]|\$\()\s*gh\s+pr\s+(create|ready)\b")
+LIVE = {"Queued", "Running", "Paused", "Stashed"}
+
+
+def wants_review(command: str) -> str | None:
+    """'create' or 'ready' when the command runs gh pr create or gh pr ready, else None."""
+    m = CALL.search(command.replace("\\\n", " "))
+    return m.group(1) if m else None
+
+
+def pr_url(kind: str, stdout: str, stderr: str) -> str | None:
+    """The PR's URL, read only from what gh prints on success, never guessed."""
+    if kind == "create":
+        urls = PR_URL.findall(stdout)  # on failure gh puts any URL on stderr
+        return urls[-1] if urls else None
+    m = READY.search(stdout + stderr)
+    return f"https://github.com/{m.group(1)}/pull/{m.group(2)}" if m else None
+
+
+def label(url: str) -> str:
+    owner_repo, n = re.search(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", url).groups()
+    return f"review {owner_repo}#{n}"
+
+
+def ready_for_review(url: str) -> bool:
+    r = subprocess.run(["gh", "pr", "view", url, "--json", "isDraft,state"], capture_output=True,
+                       text=True, stdin=subprocess.DEVNULL, timeout=20)
+    info = json.loads(r.stdout)
+    return info["state"] == "OPEN" and not info["isDraft"]
+
+
+def already_queued(name: str) -> bool:
+    r = subprocess.run(["pueue", "status", "--json"], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=20)
+    for t in json.loads(r.stdout).get("tasks", {}).values():
+        status = t.get("status")
+        live = status in LIVE or (isinstance(status, dict) and bool(set(status) & LIVE))
+        if live and t.get("label") == name:
+            return True
+    return False
+
+
+def main() -> int:
+    event = json.load(sys.stdin)
+    if event.get("tool_name") != "Bash":
+        return 0
+    kind = wants_review(event.get("tool_input", {}).get("command", ""))
+    if not kind:
+        return 0
+    resp = event.get("tool_response") or {}
+    url = pr_url(kind, resp.get("stdout", "") or "", resp.get("stderr", "") or "")
+    if not url or not ready_for_review(url):
+        return 0
+    name = label(url)
+    if already_queued(name):
+        note = f"A cross-lab review of {url} is already queued in pueue group '{GROUP}'."
+    else:
+        script = Path(__file__).resolve().with_name("pr-review")
+        r = subprocess.run(["pueue", "add", "-g", GROUP, "-l", name, "-w", str(Path.home()), "-p", "--",
+                            str(script), url],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        if r.returncode:
+            return 0
+        task = r.stdout.strip()
+        note = (f"Queued a cross-lab review of {url} as pueue task {task} in group '{GROUP}' "
+                f"(`pueue log {task}`). It posts its findings as a PR comment and labels the PR "
+                "reviewed-codex, reviewed-gemini or review-failed. Do not start another review of this PR. "
+                "Read that comment when it lands, and fix what it finds.")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # a hook must never break the session
+        sys.exit(0)
