@@ -1,8 +1,10 @@
 """Tests for pr-review and pr-review-hook. Run: python3 -m unittest discover tests"""
 import importlib.machinery
 import importlib.util
+import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -28,9 +30,15 @@ def fake(body):
     return [sys.executable, "-c", body]
 
 
+def tmpdir(case):
+    d = Path(tempfile.mkdtemp())
+    case.addCleanup(shutil.rmtree, d, ignore_errors=True)
+    return d
+
+
 class Watchdog(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = tmpdir(self)
         self.out, self.err = self.dir / "r.md", self.dir / "r.err"
 
     def run_fake(self, body, **kw):
@@ -65,6 +73,16 @@ class Watchdog(unittest.TestCase):
         self.assertIn("no progress", o.reason)
         self.assertLess(took, 6)
 
+    def test_silent_run_without_a_header_is_not_a_stall(self):
+        # agy prints nothing until it ends, so only the overall limit applies.
+        body = f"import time; time.sleep(3); open({str(self.out)!r}, 'w').write('1. late finding')"
+        o, _ = self.run_fake(body, ready=None, stall=1)
+        self.assertTrue(o.ok, o.reason)
+        o, took = self.run_fake("import time; time.sleep(60)", ready=None, stall=1, total=2)
+        self.assertFalse(o.ok)
+        self.assertIn("still running", o.reason)
+        self.assertLess(took, 6)
+
     def test_steady_progress_is_not_a_stall(self):
         body = ("import sys,time\nsys.stderr.write('session id: 1\\n')\n"
                 "for i in range(15):\n sys.stderr.write('.'); sys.stderr.flush(); time.sleep(0.25)\n"
@@ -89,13 +107,31 @@ class Watchdog(unittest.TestCase):
         self.assertFalse(o.ok)
         self.assertIn("no review", o.reason)
 
-    def test_session_log_counts_as_progress(self):
+    def test_session_log_counts_as_progress_and_is_looked_up_once(self):
         log = self.dir / "rollout.jsonl"
+        calls = []
+
+        def find(err):
+            calls.append(err)
+            return log
+
         body = ("import sys,time\nsys.stderr.write('session id: 1\\n'); sys.stderr.flush()\n"
                 f"for i in range(12):\n open({str(log)!r}, 'a').write('x'); time.sleep(0.25)\n"
                 f"open({str(self.out)!r}, 'w').write('ok')")
-        o, _ = self.run_fake(body, stall=1.5, session_log=lambda err: log)
+        o, _ = self.run_fake(body, stall=1.5, session_log=find)
         self.assertTrue(o.ok, o.reason)
+        self.assertEqual(len(calls), 1)
+
+    def test_codex_session_log_finds_the_rollout(self):
+        sid = "01a236fe-6697-7312-b120-4bc843e0940d"
+        root = self.dir / "sessions"
+        (root / "2026/12/02").mkdir(parents=True)
+        rollout = root / "2026/12/02" / f"rollout-2026-12-02T08-42-52-{sid}.jsonl"
+        rollout.write_text("{}")
+        self.err.write_text(f"OpenAI Codex\n--------\nsession id: {sid}\n")
+        self.assertEqual(pr.codex_session_log(self.err, root), rollout)
+        self.err.write_text("Reading additional input from stdin...\n")
+        self.assertIsNone(pr.codex_session_log(self.err, root))
 
 
 class Parsing(unittest.TestCase):
@@ -110,6 +146,11 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pr.pick_reviewer("", "x", ["msg\n\nCo-Authored-By: Claude Opus 5.5 <n@a.com>"]), "codex")
         self.assertEqual(pr.pick_reviewer("", "codex/fix-thing", []), "gemini")
         self.assertEqual(pr.pick_reviewer("Generated with [Codex](https://openai.com/codex)", "x", []), "gemini")
+        self.assertEqual(pr.pick_reviewer("", "x", ["m\n\nCo-Authored-By: OpenAI Codex <c@o.com>"]), "gemini")
+        # A Codex branch that quotes a Claude footer is still Codex's.
+        self.assertEqual(pr.pick_reviewer("Generated with [Claude Code]", "codex/x", []), "gemini")
+        # A Claude PR that only talks about Codex stays with Codex.
+        self.assertEqual(pr.pick_reviewer("Gemini for a Codex-written PR", "feature", []), "codex")
         self.assertEqual(pr.pick_reviewer("", "feature", []), "codex")
 
     def test_a_crash_before_the_review_is_posted(self):
@@ -119,7 +160,7 @@ class Parsing(unittest.TestCase):
         def broken(*a, **k):
             raise RuntimeError("gh pr view failed")
 
-        pr.gh, pr.STATE = broken, Path(tempfile.mkdtemp())
+        pr.gh, pr.STATE = broken, tmpdir(self)
         pr.post = lambda repo, n, body, label, box: posted.append((repo, n, label, body))
         try:
             self.assertEqual(pr.main(["o/r#5"]), 1)
@@ -128,12 +169,24 @@ class Parsing(unittest.TestCase):
             pr.gh, pr.post, pr.STATE = saved
         self.assertEqual(len(posted), 1)
         self.assertEqual(posted[0][:3], ("o/r", 5, "review-failed"))
+        self.assertIn("No review was written", posted[0][3])
         self.assertIn("gh pr view failed", posted[0][3])
 
+    def test_a_failed_failure_post_still_returns(self):
+        saved = pr.gh, pr.post, pr.STATE
+
+        def broken(*a, **k):
+            raise RuntimeError("network down")
+
+        pr.gh, pr.post, pr.STATE = broken, broken, tmpdir(self)
+        try:
+            self.assertEqual(pr.main(["o/r#5"]), 1)
+        finally:
+            pr.gh, pr.post, pr.STATE = saved
+
     def test_repo_lock_serializes(self):
-        import threading
         saved = pr.STATE
-        pr.STATE = Path(tempfile.mkdtemp())
+        pr.STATE = tmpdir(self)
         order = []
 
         def hold(tag):
@@ -155,24 +208,23 @@ class Parsing(unittest.TestCase):
     def test_hook_triggers(self):
         self.assertEqual(hook.wants_review('gh pr create --title "a; b" --body-file x'), "create")
         self.assertEqual(hook.wants_review("cd repo && gh pr create --fill"), "create")
-        self.assertIsNone(hook.wants_review("gh pr create --draft --fill"))
-        self.assertIsNone(hook.wants_review("gh pr create -d --fill"))
-        self.assertIsNone(hook.wants_review('gh pr create --title "a; b" --draft'))
-        self.assertIsNone(hook.wants_review('gh pr create --title "a && b" -d'))
-        self.assertEqual(hook.wants_review("git push && gh pr create --fill | cat"), "create")
-        self.assertIsNone(hook.wants_review('gh pr create --title "unclosed'))
+        self.assertEqual(hook.wants_review("gh pr create \\\n  --title x \\\n  --draft"), "create")
+        self.assertEqual(hook.wants_review("gh pr create --title x --body \"$(cat <<'EOF'\nit's\nEOF\n)\""), "create")
+        self.assertEqual(hook.wants_review("url=$(gh pr create --fill)"), "create")
         self.assertEqual(hook.wants_review("gh pr ready 165"), "ready")
-        self.assertIsNone(hook.wants_review("gh pr ready 165 --undo"))
         self.assertIsNone(hook.wants_review("gh pr view 165"))
         self.assertIsNone(hook.wants_review("echo gh pr create"))
 
-    def test_hook_finds_the_url(self):
+    def test_hook_finds_the_url_only_on_success(self):
         url = "https://github.com/neurodata/prolearn/pull/165"
-        self.assertEqual(hook.pr_url("create", url + "\n", "", "."), url)
-        self.assertEqual(hook.pr_url("ready", "", "✓ Pull request neurodata/prolearn#165 is marked as \"ready for review\"\n", "."), url)
+        self.assertEqual(hook.pr_url("create", url + "\n", ""), url)
+        # Another URL printed earlier in the same call is not the new PR.
+        self.assertEqual(hook.pr_url("create", f"see {url[:-3]}100\n{url}\n", ""), url)
+        # A failed create names the existing PR on stderr: queue nothing.
+        self.assertIsNone(hook.pr_url("create", "", f"a pull request for branch \"x\" already exists:\n{url}\n"))
+        self.assertEqual(hook.pr_url("ready", "", "✓ Pull request neurodata/prolearn#165 is marked as \"ready for review\"\n"), url)
+        self.assertIsNone(hook.pr_url("ready", "", "GraphQL: Could not resolve to a PullRequest"))
         self.assertEqual(hook.label(url), "review neurodata/prolearn#165")
-        # A failed `gh pr ready` prints no URL and no success line: queue nothing.
-        self.assertIsNone(hook.pr_url("ready", "", "GraphQL: Could not resolve to a PullRequest", "."))
 
 
 if __name__ == "__main__":

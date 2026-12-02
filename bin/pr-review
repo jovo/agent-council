@@ -4,19 +4,21 @@
 Usage: pr-review PR [--reviewer codex|gemini] [--no-post]
 
 PR is a URL or owner/repo#N. The script keeps its own clone of each
-repository under its state folder, checks out the PR's head in a temporary
-worktree of that clone, runs the reviewer
-read-only there with the diff in its prompt, and posts the review as a PR
-comment with the label reviewed-codex or reviewed-gemini. A Claude-written PR
-gets Codex, a Codex-written PR gets Gemini (agy), anything else Codex.
+repository under its state folder and checks out the PR's head in a
+temporary worktree of that clone. It writes the PR's description and diff to
+files beside the checkout and points the reviewer at them. The reviewer runs
+read-only. The script posts the review as a PR comment with the label
+reviewed-codex or reviewed-gemini. A Codex-written PR gets Gemini (agy), and
+any other PR gets Codex.
 
 The watchdog is the point. The reviewer's stdin is /dev/null, since
-`codex exec` waits forever on an open stdin. A Codex run that has not printed
-its session header within --startup seconds, or that makes no progress (its
-output and its session log stay unchanged) for --stall seconds, is killed and
-retried once. Past --timeout in all, it is killed too. If both tries fail, or
-the script fails before the reviewer runs, the PR gets a comment that says
-why and the label review-failed.
+`codex exec` waits forever on an open stdin. A Codex run is killed if it has
+not printed its session header within --startup seconds, or if it makes no
+progress for --stall seconds. Progress means its output or its session log
+changed. agy prints nothing until it ends, so a Gemini run has only the
+overall limit. A run past --timeout is killed. A killed or failed run is
+retried once. If both tries fail, or the script fails before a review exists,
+the PR gets a comment that says why and the label review-failed.
 
 pr-review-hook queues this script in the pueue group "reviews".
 """
@@ -42,7 +44,8 @@ import unified_review_runtime as runtime  # noqa: E402  CODEX, AGY, CHILD_ENV
 
 STATE = Path(os.environ.get("PR_REVIEW_STATE", Path.home() / ".local/state/pr-review"))
 CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
-MAX_DIFF = 150_000  # characters of diff put in the prompt
+MAX_COMMENT = 60_000  # GitHub refuses comments over 65,536 characters
+GIT_TIMEOUT = 300
 LABELS = {
     "reviewed-codex": ("0e8a16", "Reviewed by Codex (pr-review)"),
     "reviewed-gemini": ("0e8a16", "Reviewed by Gemini (pr-review)"),
@@ -50,23 +53,17 @@ LABELS = {
 }
 
 PROMPT = """You are reviewing pull request {ref} as a model from a different lab than its author.
-The PR's head is checked out at {path}. Read the repository's AGENTS.md and
-CLAUDE.md, if present, for its rules. Do not edit any file.
+Its title is: {title}
 
-Title: {title}
+The PR's head is checked out at {work}. Its description is in {about}, and its full
+diff against {base} is in {diff}. Read both files first. Then read the repository's
+AGENTS.md and CLAUDE.md in the checkout, if present, for its rules, and any source
+file you need. Do not edit any file.
 
-Description:
-{body}
-
-Diff against {base}:
-```diff
-{diff}
-```
-
-Look for correctness bugs first: code that fails, gives wrong results, or silently misbehaves,
-and tests that do not test what they claim. Then broken repository rules. Then nits.
-Report numbered findings. Give each one a file:line, a severity (bug, risk or nit), and a
-concrete failure scenario. If you find nothing, say so plainly in one line.
+Look for correctness bugs first: code that fails, gives wrong results, or silently
+misbehaves, and tests that do not test what they claim. Then broken repository rules.
+Then nits. Report numbered findings. Give each one a file:line, a severity (bug, risk
+or nit), and a concrete failure scenario. If you find nothing, say so plainly in one line.
 """
 
 
@@ -74,11 +71,20 @@ def log(msg: str) -> None:
     print(f"[pr-review {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def gh(*args: str, cwd: str | None = None, check: bool = True) -> str:
-    r = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True,
+def gh(*args: str, check: bool = True) -> str:
+    r = subprocess.run(["gh", *args], capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=120)
     if check and r.returncode:
         raise RuntimeError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def git(repo_dir: Path, *args: str) -> str:
+    """Run git in repo_dir with a time limit, and raise with its stderr on failure."""
+    r = subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    if r.returncode:
+        raise RuntimeError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()}")
     return r.stdout
 
 
@@ -91,13 +97,13 @@ def parse_ref(pr: str) -> tuple[str, int]:
     return m.group(1), int(m.group(2))
 
 
+CODEX_MARK = re.compile(r"Generated (with|by) \[?(OpenAI )?Codex|Co-Authored-By: (OpenAI )?Codex", re.I)
+
+
 def pick_reviewer(body: str, branch: str, commits: list[str]) -> str:
-    """Codex for a Claude-written PR, Gemini for a Codex-written one."""
+    """Gemini for a Codex-written PR, Codex for any other."""
     text = "\n".join([body, *commits])
-    if re.search(r"Generated with \[Claude Code\]|Co-Authored-By: Claude", text, re.I):
-        return "codex"
-    if branch.startswith("codex/") or re.search(
-            r"Generated (with|by) \[?Codex|\bCodex\b.*(generated|authored)|Co-Authored-By: Codex", text, re.I):
+    if branch.startswith("codex/") or CODEX_MARK.search(text):
         return "gemini"
     return "codex"
 
@@ -109,12 +115,13 @@ class Outcome:
     text: str = ""
 
 
-def codex_session_log(err: Path) -> Path | None:
+def codex_session_log(err: Path, root: Path | None = None) -> Path | None:
     """The rollout file of the Codex session named in its stderr header."""
     m = re.search(r"session id:\s*([0-9a-f-]{20,})", err.read_text(errors="replace"))
-    if not m:
+    root = root or CODEX_SESSIONS
+    if not m or not root.exists():
         return None
-    hits = sorted(CODEX_SESSIONS.rglob(f"*{m.group(1)}*.jsonl")) if CODEX_SESSIONS.exists() else []
+    hits = sorted(root.rglob(f"*{m.group(1)}*.jsonl"))
     return hits[-1] if hits else None
 
 
@@ -133,47 +140,47 @@ def kill(proc: subprocess.Popen) -> None:
 def run_watched(cmd: list[str], cwd: str, out: Path, err: Path, *, ready: str | None,
                 startup: float, stall: float, total: float, poll: float = 5.0,
                 session_log=codex_session_log, env=None) -> Outcome:
-    """Run cmd with stdin closed and kill it if it never starts, stalls, or overruns.
+    """Run cmd with stdin closed, and kill it if it never starts, stalls, or overruns.
 
     ``ready`` is text the reviewer prints to stderr once it is really running.
-    Progress is any change in the size of stdout, stderr, out or the session log.
+    Without it, as for agy, only ``total`` applies. With it, progress is any
+    change in stdout, stderr, ``out`` or the session log ``session_log`` finds.
     """
-    with open(out.with_suffix(".stdout"), "wb") as so, open(err, "wb") as se:
+    stdout = out.with_suffix(".stdout")
+    with open(stdout, "wb") as so, open(err, "wb") as se:
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=so, stderr=se,
                                 env=env if env is not None else runtime.CHILD_ENV, start_new_session=True)
-        start = last = time.monotonic()
+        start = last = beat = time.monotonic()
         seen: tuple = ()
         started = ready is None
-        beat = start
+        sess: Path | None = None
         while proc.poll() is None:
             time.sleep(poll)
             now = time.monotonic()
             if not started and ready in err.read_text(errors="replace"):
                 started = True
                 log(f"reviewer started after {now - start:.0f} s")
-            files = [out.with_suffix(".stdout"), err, out]
-            sess = session_log(err) if ready else None
-            if sess:
-                files.append(sess)
+            if ready and started and sess is None:
+                sess = session_log(err)
+            files = [stdout, err, out] + ([sess] if sess else [])
             sizes = tuple((f.stat().st_size, f.stat().st_mtime) if f.exists() else None for f in files)
             if sizes != seen:
                 seen, last = sizes, now
             if now - beat >= 60:
                 beat = now
-                log(f"alive: {now - start:.0f} s, last progress {now - last:.0f} s ago")
+                log(f"alive: {now - start:.0f} s, last output {now - last:.0f} s ago")
             if not started and now - start > startup:
                 kill(proc)
                 tail = err.read_text(errors="replace")[-300:].strip()
                 return Outcome(False, f"no session header after {startup:.0f} s (stderr ends: {tail!r})")
-            if now - last > stall:
+            if ready and now - last > stall:
                 kill(proc)
                 return Outcome(False, f"no progress for {stall:.0f} s")
             if now - start > total:
                 kill(proc)
                 return Outcome(False, f"still running after {total:.0f} s")
     text = out.read_text(errors="replace").strip() if out.exists() else ""
-    if not text:
-        text = out.with_suffix(".stdout").read_text(errors="replace").strip()
+    text = text or stdout.read_text(errors="replace").strip()
     if proc.returncode:
         return Outcome(False, f"exit code {proc.returncode}: {err.read_text(errors='replace')[-300:].strip()!r}")
     if not text:
@@ -181,19 +188,23 @@ def run_watched(cmd: list[str], cwd: str, out: Path, err: Path, *, ready: str | 
     return Outcome(True, "ok", text)
 
 
-def reviewer_cmd(reviewer: str, prompt: str, workdir: str, out: Path, box: Path) -> tuple[list[str], str | None]:
+def found(binary: str | None) -> bool:
+    return bool(binary) and bool(shutil.which(binary) or Path(binary).is_file())
+
+
+def reviewer_cmd(reviewer: str, prompt: str, work: Path, out: Path, box: Path) -> tuple[list[str], str | None]:
     if reviewer == "codex":
-        if not runtime.CODEX:
+        if not found(runtime.CODEX):
             raise RuntimeError("codex not found")
         return ([runtime.CODEX, "exec", "-s", "read-only", "--skip-git-repo-check", "--color", "never",
-                 "-C", workdir, "-o", str(out), prompt], "session id:")
-    if not runtime.AGY:
+                 "-C", str(work), "-o", str(out), prompt], "session id:")
+    if not found(runtime.AGY):
         raise RuntimeError("agy not found")
     agent = box / ".agents/agents/unified-reviewer.md"
     agent.parent.mkdir(parents=True, exist_ok=True)
     agent.write_text(runtime.agy_agent(True, False))
     return ([runtime.AGY, "-p", prompt, "--agent", "unified-reviewer", "--settings", runtime.agy_settings(True, False),
-             "--sandbox", "--disable-slash-commands", "--output-format", "text", "--add-dir", workdir], None)
+             "--sandbox", "--disable-slash-commands", "--output-format", "text", "--add-dir", str(work)], None)
 
 
 def ensure_label(repo: str, name: str) -> None:
@@ -212,16 +223,22 @@ def repo_lock(repo: str):
 
 
 def clone_of(repo: str) -> Path:
-    """This script's own clone of repo, made on first use. Call under repo_lock."""
+    """This script's own full clone of repo, made on first use. Call under repo_lock.
+
+    A full clone, not a blobless one, so a reviewer in a read-only sandbox can
+    run git diff and git show without fetching.
+    """
     path = STATE / "clones" / repo
     if not (path / ".git").exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        gh("repo", "clone", repo, str(path), "--", "-q", "--filter=blob:none", "--no-checkout")
-    subprocess.run(["git", "-C", str(path), "worktree", "prune"], stdin=subprocess.DEVNULL)
+        gh("repo", "clone", repo, str(path), "--", "-q", "--no-checkout")
+    git(path, "worktree", "prune")
     return path
 
 
 def post(repo: str, number: int, body: str, label: str, box: Path) -> None:
+    if len(body) > MAX_COMMENT:
+        body = body[:MAX_COMMENT] + f"\n\n(cut at {MAX_COMMENT} characters. The whole review is in `{box}`.)\n"
     (box / "comment.md").write_text(body)
     gh("pr", "comment", str(number), "--repo", repo, "--body-file", str(box / "comment.md"))
     ensure_label(repo, label)
@@ -248,44 +265,52 @@ def main(argv: list[str] | None = None) -> int:
         return review(a, repo, number, box)
     except Exception as e:  # say so on the PR, never fail silently
         log(f"failed: {e!r}")
-        if not a.no_post:
-            post(repo, number, f"**Cross-lab review failed** before a review was written: `{e!r}`.\n\n"
+        if a.no_post:
+            return 1
+        if (box / "comment.md").exists():
+            what = f"The review was written to `{box / 'comment.md'}` but could not be posted"
+        else:
+            what = "No review was written"
+        try:
+            post(repo, number, f"**Cross-lab review failed.** {what}: `{e!r}`.\n\n"
                  f"Logs: `{box}` on the machine that ran it. Rerun with `pr-review {repo}#{number}`.\n",
                  "review-failed", box)
+        except Exception as e2:
+            log(f"could not post the failure either: {e2!r}")
         return 1
 
 
 def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
     ref = f"{repo}#{number}"
     info = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json",
-                         "title,body,baseRefName,headRefName,headRefOid,commits,state"))
+                         "title,body,baseRefName,headRefName,commits,state"))
     if info["state"] != "OPEN":
         log(f"{ref} is {info['state'].lower()}, nothing to review")
         return 0
     commits = [c.get("messageBody", "") + "\n" + c.get("messageHeadline", "") for c in info["commits"]]
     reviewer = a.reviewer or pick_reviewer(info["body"] or "", info["headRefName"], commits)
-    sha = info["headRefOid"]
-    log(f"{ref} at {sha[:7]}: reviewer {reviewer}")
+    base = info["baseRefName"]
 
-    diff = gh("pr", "diff", str(number), "--repo", repo)
-    if len(diff) > MAX_DIFF:
-        diff = diff[:MAX_DIFF] + f"\n... diff cut at {MAX_DIFF} characters: read the rest with git diff origin/{info['baseRefName']}...HEAD\n"
     work = box / "checkout"
-    prompt = PROMPT.format(ref=ref, path=work, title=info["title"], body=info["body"] or "(none)",
-                           base=info["baseRefName"], diff=diff)
-
     with repo_lock(repo):
-        git = ["git", "-C", str(clone_of(repo))]
-        subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head",
-                        f"+refs/heads/{info['baseRefName']}:refs/remotes/origin/{info['baseRefName']}"],
-                       check=True, stdin=subprocess.DEVNULL)
-        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(work), sha],
-                       check=True, stdin=subprocess.DEVNULL)
+        clone = clone_of(repo)
+        # Fetch the head into a ref of its own, so a force-push after `gh pr view` cannot
+        # leave a commit the clone lacks.
+        git(clone, "fetch", "-q", "origin", f"+refs/pull/{number}/head:refs/pr/{number}",
+            f"+refs/heads/{base}:refs/remotes/origin/{base}")
+        sha = git(clone, "rev-parse", f"refs/pr/{number}").strip()
+        git(clone, "worktree", "add", "-q", "--detach", str(work), sha)
+    log(f"{ref} at {sha[:7]}: reviewer {reviewer}")
     try:
+        diff = git(work, "diff", f"origin/{base}...HEAD")
+        (box / "pr.diff").write_text(diff)
+        (box / "pr-description.md").write_text(info["body"] or "(no description)")
+        prompt = PROMPT.format(ref=ref, title=info["title"], work=work, about=box / "pr-description.md",
+                               diff=box / "pr.diff", base=base)
         outcome = Outcome(False, "not run")
         for attempt in (1, 2):
             out, err = box / f"review-{attempt}.md", box / f"review-{attempt}.err"
-            cmd, ready = reviewer_cmd(reviewer, prompt, str(work), out, box)
+            cmd, ready = reviewer_cmd(reviewer, prompt, work, out, box)
             log(f"attempt {attempt}: {Path(cmd[0]).name} running, logs in {box}")
             outcome = run_watched(cmd, str(work if reviewer == "codex" else box), out, err, ready=ready,
                                   startup=a.startup, stall=a.stall, total=a.timeout)
@@ -294,7 +319,8 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
             log(f"attempt {attempt} failed: {outcome.reason}")
     finally:
         with repo_lock(repo):
-            subprocess.run([*git, "worktree", "remove", "--force", str(work)], stdin=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", str(STATE / "clones" / repo), "worktree", "remove", "--force", str(work)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT)
 
     name = {"codex": "Codex", "gemini": "Gemini"}[reviewer]
     if outcome.ok:

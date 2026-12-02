@@ -112,14 +112,13 @@ each agent's work isolated until it merges.
   has reviewed it. I merge unless I say otherwise. In a repository with only
   a manuscript or notes and no CI, the issue and the second lab's review are
   optional. Still ask me before merging.
-- When a Claude Code session runs `gh pr create` (not a draft) or
-  `gh pr ready`, a hook queues `pr-review` in the pueue group `reviews`.
-  It reviews the PR with Codex, or Gemini for a Codex-written PR, and
-  posts the review as a PR comment with a `reviewed-codex`,
-  `reviewed-gemini` or `review-failed` label. Do not start a second review.
-  Read the comment, fix what it finds, and rerun `pr-review PR` after
-  large fixes. Any other call to `codex exec` or `agy -p` takes
-  `< /dev/null`, or it waits forever on stdin.
+- A hook reviews each pull request a Claude Code session opens or marks
+  ready. It queues `pr-review` in the pueue group `reviews`. Codex reviews
+  the PR, or Gemini if Codex wrote it. The review lands as a PR comment
+  with a `reviewed-codex`, `reviewed-gemini` or `review-failed` label.
+  Do not start a second review. Read the comment and fix what it finds.
+  Rerun `pr-review PR` after large fixes. Any other call to `codex exec`
+  or `agy -p` takes `< /dev/null`, or it waits forever on stdin.
 - Before running code for results, have a model from a different lab
   review it, and fix what it finds. Results from unreviewed code are not
   committed or reported.
