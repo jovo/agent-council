@@ -238,3 +238,23 @@ class Parsing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromptTest(unittest.TestCase):
+    def test_inlines_diff_description_and_rules(self):
+        work = tmpdir(self)
+        (work / "AGENTS.md").write_text("Rule: no {braces} lost.\n")
+        (work / "CLAUDE.md").write_text("@AGENTS.md\n")
+        p = pr.build_prompt("o/r#1", "T", work, "main", "Fixes {x}.", "+a = {1}\n", work / "pr.diff")
+        self.assertIn("Fixes {x}.", p)
+        self.assertIn("Rule: no {braces} lost.", p)
+        self.assertNotIn("### CLAUDE.md", p)  # an import-only file adds nothing
+        self.assertIn("```diff\n+a = {1}\n```", p)
+
+    def test_long_diff_points_to_file(self):
+        work = tmpdir(self)
+        p = pr.build_prompt("o/r#1", "T", work, "main", "", "x" * (pr.MAX_INLINE + 1), work / "pr.diff")
+        self.assertIn(str(work / "pr.diff"), p)
+        self.assertNotIn("x" * 1000, p)
+        self.assertIn("(no description)", p)
+        self.assertIn("(none)", p)
