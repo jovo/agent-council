@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Review a GitHub pull request with a model from another lab, under a watchdog.
+
+Usage: pr-review PR [--repo-dir DIR] [--reviewer codex|gemini] [--no-post]
+
+PR is a URL or owner/repo#N. The script checks out the PR's head in a
+temporary worktree of DIR (default: the current directory), runs the reviewer
+read-only there with the diff in its prompt, and posts the review as a PR
+comment with the label reviewed-codex or reviewed-gemini. A Claude-written PR
+gets Codex, a Codex-written PR gets Gemini (agy), anything else Codex.
+
+The watchdog is the point. The reviewer's stdin is /dev/null, since
+`codex exec` waits forever on an open stdin. A Codex run that has not printed
+its session header within --startup seconds, or that makes no progress (its
+output and its session log stay unchanged) for --stall seconds, is killed and
+retried once. Past --timeout in all, it is killed too. If both tries fail, the
+PR gets a comment that says why and the label review-failed.
+
+pr-review-hook queues this script in the pueue group "reviews".
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import unified_review_runtime as runtime  # noqa: E402  CODEX, AGY, CHILD_ENV
+
+STATE = Path(os.environ.get("PR_REVIEW_STATE", Path.home() / ".local/state/pr-review"))
+CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
+MAX_DIFF = 150_000  # characters of diff put in the prompt
+LABELS = {
+    "reviewed-codex": ("0e8a16", "Reviewed by Codex (pr-review)"),
+    "reviewed-gemini": ("0e8a16", "Reviewed by Gemini (pr-review)"),
+    "review-failed": ("d93f0b", "The automatic cross-lab review failed"),
+}
+
+PROMPT = """You are reviewing pull request {ref} as a model from a different lab than its author.
+The PR's head is checked out in the current directory. Read the repository's AGENTS.md and
+CLAUDE.md, if present, for its rules. Do not edit any file.
+
+Title: {title}
+
+Description:
+{body}
+
+Diff against {base}:
+```diff
+{diff}
+```
+
+Look for correctness bugs first: code that fails, gives wrong results, or silently misbehaves,
+and tests that do not test what they claim. Then broken repository rules. Then nits.
+Report numbered findings. Give each one a file:line, a severity (bug, risk or nit), and a
+concrete failure scenario. If you find nothing, say so plainly in one line.
+"""
+
+
+def log(msg: str) -> None:
+    print(f"[pr-review {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def gh(*args: str, cwd: str | None = None, check: bool = True) -> str:
+    r = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=120)
+    if check and r.returncode:
+        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def parse_ref(pr: str) -> tuple[str, int]:
+    """Return (owner/repo, number) from a PR URL or owner/repo#N."""
+    m = re.search(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", pr) or re.fullmatch(
+        r"([\w.-]+/[\w.-]+)#(\d+)", pr.strip())
+    if not m:
+        raise ValueError(f"not a PR URL or owner/repo#N: {pr}")
+    return m.group(1), int(m.group(2))
+
+
+def pick_reviewer(body: str, branch: str, commits: list[str]) -> str:
+    """Codex for a Claude-written PR, Gemini for a Codex-written one."""
+    text = "\n".join([body, *commits])
+    if re.search(r"Generated with \[Claude Code\]|Co-Authored-By: Claude", text, re.I):
+        return "codex"
+    if branch.startswith("codex/") or re.search(r"\bCodex\b.*(generated|authored)|Co-Authored-By: Codex", text, re.I):
+        return "gemini"
+    return "codex"
+
+
+@dataclass
+class Outcome:
+    ok: bool
+    reason: str
+    text: str = ""
+
+
+def codex_session_log(err: Path) -> Path | None:
+    """The rollout file of the Codex session named in its stderr header."""
+    m = re.search(r"session id:\s*([0-9a-f-]{20,})", err.read_text(errors="replace"))
+    if not m:
+        return None
+    hits = sorted(CODEX_SESSIONS.rglob(f"*{m.group(1)}*.jsonl")) if CODEX_SESSIONS.exists() else []
+    return hits[-1] if hits else None
+
+
+def kill(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(10)
+    except (ProcessLookupError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def run_watched(cmd: list[str], cwd: str, out: Path, err: Path, *, ready: str | None,
+                startup: float, stall: float, total: float, poll: float = 5.0,
+                session_log=codex_session_log, env=None) -> Outcome:
+    """Run cmd with stdin closed and kill it if it never starts, stalls, or overruns.
+
+    ``ready`` is text the reviewer prints to stderr once it is really running.
+    Progress is any change in the size of stdout, stderr, out or the session log.
+    """
+    with open(out.with_suffix(".stdout"), "wb") as so, open(err, "wb") as se:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=so, stderr=se,
+                                env=env if env is not None else runtime.CHILD_ENV, start_new_session=True)
+        start = last = time.monotonic()
+        seen: tuple = ()
+        started = ready is None
+        beat = start
+        while proc.poll() is None:
+            time.sleep(poll)
+            now = time.monotonic()
+            if not started and ready in err.read_text(errors="replace"):
+                started = True
+                log(f"reviewer started after {now - start:.0f} s")
+            files = [out.with_suffix(".stdout"), err, out]
+            sess = session_log(err) if ready else None
+            if sess:
+                files.append(sess)
+            sizes = tuple((f.stat().st_size, f.stat().st_mtime) if f.exists() else None for f in files)
+            if sizes != seen:
+                seen, last = sizes, now
+            if now - beat >= 60:
+                beat = now
+                log(f"alive: {now - start:.0f} s, last progress {now - last:.0f} s ago")
+            if not started and now - start > startup:
+                kill(proc)
+                tail = err.read_text(errors="replace")[-300:].strip()
+                return Outcome(False, f"no session header after {startup:.0f} s (stderr ends: {tail!r})")
+            if now - last > stall:
+                kill(proc)
+                return Outcome(False, f"no progress for {stall:.0f} s")
+            if now - start > total:
+                kill(proc)
+                return Outcome(False, f"still running after {total:.0f} s")
+    text = out.read_text(errors="replace").strip() if out.exists() else ""
+    if not text:
+        text = out.with_suffix(".stdout").read_text(errors="replace").strip()
+    if proc.returncode:
+        return Outcome(False, f"exit code {proc.returncode}: {err.read_text(errors='replace')[-300:].strip()!r}")
+    if not text:
+        return Outcome(False, "the reviewer printed no review")
+    return Outcome(True, "ok", text)
+
+
+def reviewer_cmd(reviewer: str, prompt: str, workdir: str, out: Path, box: Path) -> tuple[list[str], str | None]:
+    if reviewer == "codex":
+        if not runtime.CODEX:
+            raise RuntimeError("codex not found")
+        return ([runtime.CODEX, "exec", "-s", "read-only", "--skip-git-repo-check", "--color", "never",
+                 "-C", workdir, "-o", str(out), prompt], "session id:")
+    if not runtime.AGY:
+        raise RuntimeError("agy not found")
+    agent = box / ".agents/agents/unified-reviewer.md"
+    agent.parent.mkdir(parents=True, exist_ok=True)
+    agent.write_text(runtime.agy_agent(True, False))
+    return ([runtime.AGY, "-p", prompt, "--agent", "unified-reviewer", "--settings", runtime.agy_settings(True, False),
+             "--sandbox", "--disable-slash-commands", "--output-format", "text", "--add-dir", workdir], None)
+
+
+def ensure_label(repo: str, name: str) -> None:
+    color, desc = LABELS[name]
+    gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc, "--force", check=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("pr")
+    ap.add_argument("--repo-dir", default=os.getcwd())
+    ap.add_argument("--reviewer", choices=["codex", "gemini"])
+    ap.add_argument("--no-post", action="store_true", help="print the review, post nothing")
+    ap.add_argument("--startup", type=float, default=120)
+    ap.add_argument("--stall", type=float, default=600)
+    ap.add_argument("--timeout", type=float, default=2400)
+    a = ap.parse_args(argv)
+
+    repo, number = parse_ref(a.pr)
+    ref = f"{repo}#{number}"
+    info = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json",
+                         "title,body,baseRefName,headRefName,headRefOid,commits,state"))
+    if info["state"] != "OPEN":
+        log(f"{ref} is {info['state'].lower()}, nothing to review")
+        return 0
+    commits = [c.get("messageBody", "") + "\n" + c.get("messageHeadline", "") for c in info["commits"]]
+    reviewer = a.reviewer or pick_reviewer(info["body"] or "", info["headRefName"], commits)
+    sha = info["headRefOid"]
+    log(f"{ref} at {sha[:7]}: reviewer {reviewer}")
+
+    diff = gh("pr", "diff", str(number), "--repo", repo)
+    if len(diff) > MAX_DIFF:
+        diff = diff[:MAX_DIFF] + f"\n... diff cut at {MAX_DIFF} characters: read the rest with git diff origin/{info['baseRefName']}...HEAD\n"
+    prompt = PROMPT.format(ref=ref, title=info["title"], body=info["body"] or "(none)",
+                           base=info["baseRefName"], diff=diff)
+
+    STATE.mkdir(parents=True, exist_ok=True)
+    git = ["git", "-C", a.repo_dir]
+    subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head", info["baseRefName"]],
+                   check=True, stdin=subprocess.DEVNULL)
+    box = Path(tempfile.mkdtemp(prefix=f"pr-review-{number}-", dir=STATE))
+    work = box / "checkout"
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(work), sha], check=True, stdin=subprocess.DEVNULL)
+    try:
+        outcome = Outcome(False, "not run")
+        for attempt in (1, 2):
+            out, err = box / f"review-{attempt}.md", box / f"review-{attempt}.err"
+            cmd, ready = reviewer_cmd(reviewer, prompt, str(work), out, box)
+            log(f"attempt {attempt}: {Path(cmd[0]).name} running, logs in {box}")
+            outcome = run_watched(cmd, str(work if reviewer == "codex" else box), out, err, ready=ready,
+                                  startup=a.startup, stall=a.stall, total=a.timeout)
+            if outcome.ok:
+                break
+            log(f"attempt {attempt} failed: {outcome.reason}")
+    finally:
+        subprocess.run([*git, "worktree", "remove", "--force", str(work)], stdin=subprocess.DEVNULL)
+
+    name = {"codex": "Codex", "gemini": "Gemini"}[reviewer]
+    if outcome.ok:
+        body = f"**{name} review** of {sha[:7]}, run by `pr-review`.\n\n{outcome.text}\n"
+        label = f"reviewed-{reviewer}"
+    else:
+        body = (f"**{name} review failed** for {sha[:7]}, after two tries: {outcome.reason}.\n\n"
+                f"Logs: `{box}` on the machine that ran it. Rerun with `pr-review {ref}`.\n")
+        label = "review-failed"
+    (box / "comment.md").write_text(body)
+    if a.no_post:
+        print(body)
+        return 0 if outcome.ok else 1
+    gh("pr", "comment", str(number), "--repo", repo, "--body-file", str(box / "comment.md"))
+    ensure_label(repo, label)
+    gh("pr", "edit", str(number), "--repo", repo, "--add-label", label, check=False)
+    for stale in (n for n in LABELS if n != label):
+        gh("pr", "edit", str(number), "--repo", repo, "--remove-label", stale, check=False)
+    log(f"posted the {'review' if outcome.ok else 'failure'} on {ref}, label {label}")
+    return 0 if outcome.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

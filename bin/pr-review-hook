@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Claude Code PostToolUse hook: queue a cross-lab review when a PR opens.
+
+Reads the hook's JSON on stdin. After a Bash call that ran `gh pr create`
+without --draft, or `gh pr ready`, it queues `pr-review` for that PR in the
+pueue group "reviews", unless a review of it is already queued or running.
+It then tells the session the review is queued, so the session does not run
+its own. It never blocks the tool call: on any error it says nothing.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+GROUP = "reviews"
+PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+READY = re.compile(r"([\w.-]+/[\w.-]+)#(\d+) is marked as .ready", re.I)
+
+
+def wants_review(command: str) -> str | None:
+    """'create' or 'ready' when the command opens a PR for review, else None."""
+    for part in re.split(r"&&|\|\||;|\n|\|", command):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            words = part.split()
+        if words[:3] == ["gh", "pr", "create"] and "--draft" not in words and "-d" not in words:
+            return "create"
+        if words[:3] == ["gh", "pr", "ready"] and "--undo" not in words:
+            return "ready"
+    return None
+
+
+def pr_url(kind: str, stdout: str, stderr: str, cwd: str) -> str | None:
+    m = PR_URL.search(stdout) or PR_URL.search(stderr)
+    if m:
+        return m.group(0)
+    m = READY.search(stdout + stderr)
+    if m:
+        return f"https://github.com/{m.group(1)}/pull/{m.group(2)}"
+    if kind == "ready":
+        r = subprocess.run(["gh", "pr", "view", "--json", "url", "-q", ".url"], cwd=cwd,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        return r.stdout.strip() or None
+    return None
+
+
+def label(url: str) -> str:
+    owner_repo, n = re.search(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", url).groups()
+    return f"review {owner_repo}#{n}"
+
+
+def already_queued(name: str) -> bool:
+    r = subprocess.run(["pueue", "status", "--json"], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=20)
+    tasks = json.loads(r.stdout).get("tasks", {}).values()
+    for t in tasks:
+        status = t.get("status")
+        live = status in ("Queued", "Running", "Paused", "Stashed") or (
+            isinstance(status, dict) and set(status) & {"Queued", "Running", "Paused", "Stashed"})
+        if live and t.get("label") == name:
+            return True
+    return False
+
+
+def main() -> int:
+    event = json.load(sys.stdin)
+    if event.get("tool_name") != "Bash":
+        return 0
+    kind = wants_review(event.get("tool_input", {}).get("command", ""))
+    if not kind:
+        return 0
+    resp = event.get("tool_response") or {}
+    cwd = event.get("cwd") or "."
+    url = pr_url(kind, resp.get("stdout", "") or "", resp.get("stderr", "") or "", cwd)
+    if not url:
+        return 0
+    name = label(url)
+    if already_queued(name):
+        note = f"A cross-lab review of {url} is already queued in pueue group '{GROUP}'."
+    else:
+        script = Path(__file__).resolve().with_name("pr-review")
+        r = subprocess.run(["pueue", "add", "-g", GROUP, "-l", name, "-w", cwd, "-p", "--",
+                            str(script), url, "--repo-dir", cwd],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        if r.returncode:
+            return 0
+        task = r.stdout.strip()
+        note = (f"Queued a cross-lab review of {url} as pueue task {task} in group '{GROUP}' "
+                f"(`pueue log {task}`). It posts its findings as a PR comment and labels the PR "
+                "reviewed-codex, reviewed-gemini or review-failed. Do not start another review of this "
+                "PR; read that comment when it lands and fix what it finds.")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # a hook must never break the session
+        sys.exit(0)

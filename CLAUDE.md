@@ -7,7 +7,7 @@ alwaysApply: true
 
 These are the author's public agent instructions: `~/github/agent-council/CLAUDE.md`. Edit this file directly.
 
-Claude Code imports it from `~/.claude/CLAUDE.md`. Codex and Cursor read it through links: `~/.codex/AGENTS.md`, `~/.cursor/rules/agent-instructions.mdc`, and `~/.agent-instructions.md`. `~/github/agent-council/install.sh` links `unified-review`, `make-pdf`, `edit-md`, `fix-strikes`, `plain-words`, and each skill in `skills/` for all three.
+Claude Code imports it from `~/.claude/CLAUDE.md`. Codex and Cursor read it through links: `~/.codex/AGENTS.md`, `~/.cursor/rules/agent-instructions.mdc`, and `~/.agent-instructions.md`. `~/github/agent-council/install.sh` links `unified-review`, `make-pdf`, `edit-md`, `fix-strikes`, `pr-review`, `pr-review-hook`, `plain-words`, and each skill in `skills/` for all three.
 
 Project-level `CLAUDE.md` / `AGENTS.md` files remain for repo-specific rules and override or supplement this file when more specific.
 
@@ -112,6 +112,14 @@ each agent's work isolated until it merges.
   has reviewed it. I merge unless I say otherwise. In a repository with only
   a manuscript or notes and no CI, the issue and the second lab's review are
   optional. Still ask me before merging.
+- When a Claude Code session runs `gh pr create` (not a draft) or
+  `gh pr ready`, a hook queues `pr-review` in the pueue group `reviews`.
+  It reviews the PR with Codex, or Gemini for a Codex-written PR, and
+  posts the review as a PR comment with a `reviewed-codex`,
+  `reviewed-gemini` or `review-failed` label. Do not start a second review.
+  Read the comment, fix what it finds, and rerun `pr-review PR` after
+  large fixes. Any other call to `codex exec` or `agy -p` takes
+  `< /dev/null`, or it waits forever on stdin.
 - Before running code for results, have a model from a different lab
   review it, and fix what it finds. Results from unreviewed code are not
   committed or reported.

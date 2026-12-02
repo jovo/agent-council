@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Link agent-council into place: the unified-review, make-pdf, edit-md, fix-strikes, and plain-words commands on your PATH, and
+# Link agent-council into place: the unified-review, make-pdf, edit-md, fix-strikes, pr-review, pr-review-hook, and plain-words commands on your PATH, and
 # every skill in skills/ into Claude Code, Codex, and Cursor.
 set -euo pipefail
 
@@ -22,6 +22,10 @@ done
 link "$repo/bin/unified-review" "$bin_dir/unified-review"
 link "$repo/bin/make-pdf" "$bin_dir/make-pdf"
 link "$repo/bin/edit-md" "$bin_dir/edit-md"
+for tool in pr-review pr-review-hook; do
+  chmod +x "$repo/bin/$tool"
+  link "$repo/bin/$tool" "$bin_dir/$tool"
+done
 chmod +x "$repo/bin/fix_strikes.py"
 link "$repo/bin/fix_strikes.py" "$bin_dir/fix-strikes"
 chmod +x "$repo/skills/plain-words/plain_words.py"
