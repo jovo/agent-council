@@ -62,7 +62,8 @@ file you need. Do not edit any file.
 
 Look for correctness bugs first: code that fails, gives wrong results, or silently
 misbehaves, and tests that do not test what they claim. Then broken repository rules.
-Then nits. Report numbered findings. Give each one a file:line, a severity (bug, risk
+Then nits. Report numbered findings. Give each one a file:line, with the path relative to the
+repository root, a severity (bug, risk
 or nit), and a concrete failure scenario. If you find nothing, say so plainly in one line.
 """
 
