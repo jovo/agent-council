@@ -94,7 +94,8 @@ def pick_reviewer(body: str, branch: str, commits: list[str]) -> str:
     text = "\n".join([body, *commits])
     if re.search(r"Generated with \[Claude Code\]|Co-Authored-By: Claude", text, re.I):
         return "codex"
-    if branch.startswith("codex/") or re.search(r"\bCodex\b.*(generated|authored)|Co-Authored-By: Codex", text, re.I):
+    if branch.startswith("codex/") or re.search(
+            r"Generated (with|by) \[?Codex|\bCodex\b.*(generated|authored)|Co-Authored-By: Codex", text, re.I):
         return "gemini"
     return "codex"
 

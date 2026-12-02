@@ -109,6 +109,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pr.pick_reviewer("🤖 Generated with [Claude Code](https://claude.com)", "x", []), "codex")
         self.assertEqual(pr.pick_reviewer("", "x", ["msg\n\nCo-Authored-By: Claude Opus 5.5 <n@a.com>"]), "codex")
         self.assertEqual(pr.pick_reviewer("", "codex/fix-thing", []), "gemini")
+        self.assertEqual(pr.pick_reviewer("Generated with [Codex](https://openai.com/codex)", "x", []), "gemini")
         self.assertEqual(pr.pick_reviewer("", "feature", []), "codex")
 
     def test_a_crash_before_the_review_is_posted(self):
@@ -134,6 +135,10 @@ class Parsing(unittest.TestCase):
         self.assertEqual(hook.wants_review("cd repo && gh pr create --fill"), "create")
         self.assertIsNone(hook.wants_review("gh pr create --draft --fill"))
         self.assertIsNone(hook.wants_review("gh pr create -d --fill"))
+        self.assertIsNone(hook.wants_review('gh pr create --title "a; b" --draft'))
+        self.assertIsNone(hook.wants_review('gh pr create --title "a && b" -d'))
+        self.assertEqual(hook.wants_review("git push && gh pr create --fill | cat"), "create")
+        self.assertIsNone(hook.wants_review('gh pr create --title "unclosed'))
         self.assertEqual(hook.wants_review("gh pr ready 165"), "ready")
         self.assertIsNone(hook.wants_review("gh pr ready 165 --undo"))
         self.assertIsNone(hook.wants_review("gh pr view 165"))

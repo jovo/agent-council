@@ -22,16 +22,27 @@ READY = re.compile(r"([\w.-]+/[\w.-]+)#(\d+) is marked as .ready", re.I)
 
 
 def wants_review(command: str) -> str | None:
-    """'create' or 'ready' when the command opens a PR for review, else None."""
-    for part in re.split(r"&&|\|\||;|\n|\|", command):
-        try:
-            words = shlex.split(part)
-        except ValueError:
-            words = part.split()
-        if words[:3] == ["gh", "pr", "create"] and "--draft" not in words and "-d" not in words:
-            return "create"
-        if words[:3] == ["gh", "pr", "ready"] and "--undo" not in words:
-            return "ready"
+    """'create' or 'ready' when the command opens a PR for review, else None.
+
+    The command is tokenized as a shell would, so a quoted ';' stays inside its
+    argument. A command that cannot be parsed triggers nothing.
+    """
+    lex = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return None
+    words: list[str] = []
+    for token in [*tokens, ";"]:
+        if token and set(token) <= set("&|;()"):
+            if words[:3] == ["gh", "pr", "create"] and "--draft" not in words and "-d" not in words:
+                return "create"
+            if words[:3] == ["gh", "pr", "ready"] and "--undo" not in words:
+                return "ready"
+            words = []
+        else:
+            words.append(token)
     return None
 
 
