@@ -47,16 +47,13 @@ def wants_review(command: str) -> str | None:
 
 
 def pr_url(kind: str, stdout: str, stderr: str, cwd: str) -> str | None:
+    """The PR's URL, read only from what gh printed on success, never guessed."""
     m = PR_URL.search(stdout) or PR_URL.search(stderr)
     if m:
         return m.group(0)
     m = READY.search(stdout + stderr)
     if m:
         return f"https://github.com/{m.group(1)}/pull/{m.group(2)}"
-    if kind == "ready":
-        r = subprocess.run(["gh", "pr", "view", "--json", "url", "-q", ".url"], cwd=cwd,
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
-        return r.stdout.strip() or None
     return None
 
 

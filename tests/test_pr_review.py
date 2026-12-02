@@ -171,6 +171,8 @@ class Parsing(unittest.TestCase):
         self.assertEqual(hook.pr_url("create", url + "\n", "", "."), url)
         self.assertEqual(hook.pr_url("ready", "", "✓ Pull request neurodata/prolearn#165 is marked as \"ready for review\"\n", "."), url)
         self.assertEqual(hook.label(url), "review neurodata/prolearn#165")
+        # A failed `gh pr ready` prints no URL and no success line: queue nothing.
+        self.assertIsNone(hook.pr_url("ready", "", "GraphQL: Could not resolve to a PullRequest", "."))
 
 
 if __name__ == "__main__":

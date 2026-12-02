@@ -50,7 +50,7 @@ LABELS = {
 }
 
 PROMPT = """You are reviewing pull request {ref} as a model from a different lab than its author.
-The PR's head is checked out in the current directory. Read the repository's AGENTS.md and
+The PR's head is checked out at {path}. Read the repository's AGENTS.md and
 CLAUDE.md, if present, for its rules. Do not edit any file.
 
 Title: {title}
@@ -270,10 +270,10 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
     diff = gh("pr", "diff", str(number), "--repo", repo)
     if len(diff) > MAX_DIFF:
         diff = diff[:MAX_DIFF] + f"\n... diff cut at {MAX_DIFF} characters: read the rest with git diff origin/{info['baseRefName']}...HEAD\n"
-    prompt = PROMPT.format(ref=ref, title=info["title"], body=info["body"] or "(none)",
+    work = box / "checkout"
+    prompt = PROMPT.format(ref=ref, path=work, title=info["title"], body=info["body"] or "(none)",
                            base=info["baseRefName"], diff=diff)
 
-    work = box / "checkout"
     with repo_lock(repo):
         git = ["git", "-C", str(clone_of(repo))]
         subprocess.run([*git, "fetch", "-q", "origin", f"pull/{number}/head",
