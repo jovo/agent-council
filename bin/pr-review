@@ -20,6 +20,10 @@ overall limit. A run past --timeout is killed. A killed or failed run is
 retried once. If both tries fail, or the script fails before a review exists,
 the PR gets a comment that says why and the label review-failed.
 
+A PR gets one review. The script skips a PR labeled reviewed-codex or
+reviewed-gemini. Remove the label to review it again. A PR labeled
+review-failed is reviewed again.
+
 pr-review-hook queues this script in the pueue group "reviews".
 """
 from __future__ import annotations
@@ -286,9 +290,14 @@ def main(argv: list[str] | None = None) -> int:
 def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
     ref = f"{repo}#{number}"
     info = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json",
-                         "title,body,baseRefName,headRefName,commits,state"))
+                         "title,body,baseRefName,headRefName,commits,state,labels"))
     if info["state"] != "OPEN":
         log(f"{ref} is {info['state'].lower()}, nothing to review")
+        return 0
+    done = {lab["name"] for lab in info.get("labels", [])} & {"reviewed-codex", "reviewed-gemini"}
+    if done:
+        log(f"{ref} already has a review ({', '.join(sorted(done))}). One review per PR. "
+            "Remove that label to review it again.")
         return 0
     commits = [c.get("messageBody", "") + "\n" + c.get("messageHeadline", "") for c in info["commits"]]
     reviewer = a.reviewer or pick_reviewer(info["body"] or "", info["headRefName"], commits)
