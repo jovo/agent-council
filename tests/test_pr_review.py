@@ -240,6 +240,58 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class OneReview(unittest.TestCase):
+    def run_with_labels(self, labels):
+        calls = []
+        info = {"title": "T", "body": "", "baseRefName": "main", "headRefName": "x", "commits": [],
+                "state": "OPEN", "labels": [{"name": n} for n in labels]}
+
+        def gh(*a, **k):
+            calls.append(a)
+            if a[:2] == ("pr", "view"):
+                return pr.json.dumps(info)
+            raise RuntimeError("stop after the label check")
+
+        saved = pr.gh, pr.STATE
+        pr.gh, pr.STATE = gh, tmpdir(self)
+        try:
+            code = pr.main(["o/r#5", "--no-post"])
+        finally:
+            pr.gh, pr.STATE = saved
+        return code, calls
+
+    def test_a_reviewed_pr_is_skipped(self):
+        for lab in ("reviewed-codex", "reviewed-gemini"):
+            code, calls = self.run_with_labels([lab, "question"])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(calls), 1)  # only gh pr view, no clone and no review
+
+    def test_a_failed_or_unreviewed_pr_is_reviewed(self):
+        for labels in ([], ["review-failed"]):
+            code, _ = self.run_with_labels(labels)
+            self.assertEqual(code, 1)  # went past the check and hit the stub's stop
+
+    def test_pr_lock_serializes_one_pr(self):
+        saved = pr.STATE
+        pr.STATE = tmpdir(self)
+        order = []
+
+        def hold(tag):
+            with pr.pr_lock("o/r", 5):
+                order.append(f"{tag} in")
+                time.sleep(0.2)
+                order.append(f"{tag} out")
+
+        try:
+            ts = [threading.Thread(target=hold, args=(t,)) for t in "ab"]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        finally:
+            pr.STATE = saved
+        self.assertEqual([o.split()[1] for o in order], ["in", "out", "in", "out"])
+
 class PromptTest(unittest.TestCase):
     def test_inlines_diff_description_and_rules(self):
         work = tmpdir(self)

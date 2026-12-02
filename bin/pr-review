@@ -21,6 +21,10 @@ overall limit. A run past --timeout is killed. A killed or failed run is
 retried once. If both tries fail, or the script fails before a review exists,
 the PR gets a comment that says why and the label review-failed.
 
+A PR gets one review. The script skips a PR labeled reviewed-codex or
+reviewed-gemini. Remove the label to review it again. A PR labeled
+review-failed is reviewed again.
+
 pr-review-hook queues this script in the pueue group "reviews".
 """
 from __future__ import annotations
@@ -277,6 +281,17 @@ def repo_lock(repo: str):
         yield
 
 
+@contextlib.contextmanager
+def pr_lock(repo: str, number: int):
+    """Hold a lock on one PR from its label check through posting, so two runs
+    started together cannot both review it."""
+    lock = STATE / "locks" / f"{repo}#{number}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def clone_of(repo: str) -> Path:
     """This script's own full clone of repo, made on first use. Call under repo_lock.
 
@@ -317,7 +332,8 @@ def main(argv: list[str] | None = None) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     box = Path(tempfile.mkdtemp(prefix=f"pr-review-{number}-", dir=STATE))
     try:
-        return review(a, repo, number, box)
+        with pr_lock(repo, number):
+            return review(a, repo, number, box)
     except Exception as e:  # say so on the PR, never fail silently
         log(f"failed: {e!r}")
         if a.no_post:
@@ -338,9 +354,14 @@ def main(argv: list[str] | None = None) -> int:
 def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
     ref = f"{repo}#{number}"
     info = json.loads(gh("pr", "view", str(number), "--repo", repo, "--json",
-                         "title,body,baseRefName,headRefName,commits,state"))
+                         "title,body,baseRefName,headRefName,commits,state,labels"))
     if info["state"] != "OPEN":
         log(f"{ref} is {info['state'].lower()}, nothing to review")
+        return 0
+    done = {lab["name"] for lab in info.get("labels", [])} & {"reviewed-codex", "reviewed-gemini"}
+    if done:
+        log(f"{ref} already has a review ({', '.join(sorted(done))}). One review per PR. "
+            "Remove that label to review it again.")
         return 0
     commits = [c.get("messageBody", "") + "\n" + c.get("messageHeadline", "") for c in info["commits"]]
     reviewer = a.reviewer or pick_reviewer(info["body"] or "", info["headRefName"], commits)

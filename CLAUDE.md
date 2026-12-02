@@ -117,7 +117,7 @@ each agent's work isolated until it merges.
   the PR, or Gemini if Codex wrote it. The review lands as a PR comment
   with a `reviewed-codex`, `reviewed-gemini` or `review-failed` label.
   Do not start a second review. Read the comment and fix what it finds.
-  Rerun `pr-review PR` after large fixes. Any other call to `codex exec`
+  Each PR gets one review. Do not rerun `pr-review` after fixes. Any other call to `codex exec`
   or `agy -p` takes `< /dev/null`, or it waits forever on stdin.
 - Before running code for results, have a model from a different lab
   review it, and fix what it finds. Results from unreviewed code are not
