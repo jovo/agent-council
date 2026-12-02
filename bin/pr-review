@@ -78,33 +78,46 @@ or nit), and a concrete failure scenario. If you find nothing, say so plainly in
 
 {diff}
 """
-MAX_INLINE = 200_000  # characters of diff in the prompt; argv tops out near 1 MB on macOS
+# Bytes of prompt passed as one argument. macOS caps argv plus the environment at 1 MiB.
+MAX_PROMPT = 500_000
+MAX_RULES = 50_000  # characters per rules file; with a PR body of at most 65,536, a prompt
+# without its diff stays under MAX_PROMPT
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
 
 
 def repo_rules(work: Path) -> str:
-    """AGENTS.md and CLAUDE.md from the checkout, skipping a file that only imports another."""
+    """AGENTS.md and CLAUDE.md from the checkout, skipping a file that only imports another.
+
+    A file that resolves outside the checkout, as a symlink can, is skipped, so a PR
+    cannot pull a file from the host into the prompt.
+    """
+    root = work.resolve()
     parts = []
     for name in RULE_FILES:
         f = work / name
-        if not f.is_file():
+        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(root):
             continue
         text = f.read_text(errors="replace").strip()
         if re.fullmatch(r"(@\S+\s*)+", text):
             continue
+        if len(text) > MAX_RULES:
+            text = text[:MAX_RULES] + f"\n\n(cut at {MAX_RULES:,} characters. The rest is in {f}.)"
         parts.append(f"### {name}\n\n{text}")
     return "\n\n".join(parts) or "(none)"
 
 
 def build_prompt(ref: str, title: str, work: Path, base: str, body: str, diff: str, diff_file: Path) -> str:
-    """The reviewer's prompt, with the diff, description and rules inline so it need not read them."""
-    if len(diff) > MAX_INLINE:
-        diff = (f"(The diff is {len(diff):,} characters, too long to include. "
-                f"Read it from {diff_file}.)")
-    else:
-        diff = f"```diff\n{diff.rstrip()}\n```"
-    return PROMPT.format(ref=ref, title=title, work=work, base=base, about=body or "(no description)",
-                         rules=repo_rules(work), diff=diff)
+    """The reviewer's prompt, with the diff, description and rules inline so it need not read them.
+
+    When the whole prompt would pass MAX_PROMPT bytes, the diff stays in its file.
+    """
+    fields = dict(ref=ref, title=title, work=work, base=base, about=body or "(no description)",
+                  rules=repo_rules(work))
+    prompt = PROMPT.format(diff=f"```diff\n{diff.rstrip()}\n```", **fields)
+    if len(prompt.encode()) <= MAX_PROMPT:
+        return prompt
+    return PROMPT.format(diff=f"(The diff is {len(diff):,} characters, too long to include. "
+                              f"Read it from {diff_file}.)", **fields)
 
 
 def log(msg: str) -> None:
