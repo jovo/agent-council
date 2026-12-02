@@ -99,7 +99,7 @@ def parse_ref(pr: str) -> tuple[str, int]:
 
 
 # Footer lines only, so text that quotes a footer does not count.
-CODEX_MARK = re.compile(r"^\W*Generated (with|by) \[?(OpenAI )?Codex|^Co-Authored-By: (OpenAI )?Codex",
+CODEX_MARK = re.compile(r"^(🤖 )?Generated (with|by) \[?(OpenAI )?Codex|^Co-Authored-By: (OpenAI )?Codex",
                         re.I | re.M)
 
 

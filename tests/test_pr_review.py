@@ -21,8 +21,13 @@ def load(name):
     return mod
 
 
+_had_runtime = "unified_review_runtime" in sys.modules
 pr = load("pr-review")
 hook = load("pr-review-hook")
+if not _had_runtime:
+    # unified_review_runtime reads the environment once, at import. Drop it, so
+    # test_unified_review imports it again under its own stubbed environment.
+    del sys.modules["unified_review_runtime"]
 
 
 def fake(body):
@@ -154,6 +159,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pr.pick_reviewer("🤖 Generated with [Codex](https://openai.com/codex)", "x", []), "gemini")
         quote = "From the Codex review: a 'Generated with [Codex]' footer picked Codex."
         self.assertEqual(pr.pick_reviewer("Generated with [Claude Code]", "x", [quote]), "codex")
+        self.assertEqual(pr.pick_reviewer("> Generated with [Codex]", "x", []), "codex")
         self.assertEqual(pr.pick_reviewer("", "feature", []), "codex")
 
     def test_a_crash_before_the_review_is_posted(self):
