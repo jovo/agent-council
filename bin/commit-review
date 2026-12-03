@@ -11,7 +11,8 @@ commit, the reviewer and the verdict at the top.
 
 The reviewer reports numbered findings, each a bug, a risk or a nit, and ends
 with a verdict line. The verdict is FAIL when any finding is a bug, and PASS
-otherwise. The script exits 0 on PASS, 2 on FAIL, and 1 when no review was
+otherwise. The script checks this itself: a numbered finding that names a bug
+makes the verdict FAIL, whatever the verdict line says. The script exits 0 on PASS, 2 on FAIL, and 1 when no review was
 written. So a job queued after it, as `pueue add --after`, runs only on PASS.
 
 It shares pr-review's watchdog: the reviewer's stdin is /dev/null, and a
@@ -53,9 +54,11 @@ only when the diff alone does not settle a question.
 
 Look for correctness bugs first: code that fails, gives wrong results, or silently
 misbehaves, and tests that do not test what they claim. Then broken repository rules.
-Then nits. Report numbered findings. Give each one a file:line, with the path relative to the
-repository root, a severity (bug, risk or nit), and a concrete failure scenario. Call a
-finding a bug only when it would make the code fail or its results wrong.
+Then nits. Report numbered findings, each on a line of its own that starts with its number and
+its severity in brackets, as `1. [bug] path/to/file.py:12: ...`. The severity is bug, risk or
+nit. Give the path relative to the repository root, and a concrete failure scenario. Call a
+finding a bug only when it would make the code fail or its results wrong, and use the word
+"bug" in a finding's line only for its severity.
 
 End with one last line, exactly `VERDICT: FAIL` if any finding is a bug, and exactly
 `VERDICT: PASS` otherwise.
@@ -74,6 +77,9 @@ End with one last line, exactly `VERDICT: FAIL` if any finding is a bug, and exa
 """
 
 VERDICT = re.compile(r"^\s*\**VERDICT:\s*(PASS|FAIL)\**\s*$", re.MULTILINE)
+# A numbered finding line that names a bug. It is read loosely, so a finding
+# written as "1. `a.py:3` — **bug**: ..." counts too: a stray "bug" fails closed.
+BUG = re.compile(r"^\s*\**\d+[.)].*\bbug\b", re.MULTILINE | re.IGNORECASE)
 
 
 def git(work: Path, *args: str) -> str:
@@ -82,9 +88,15 @@ def git(work: Path, *args: str) -> str:
 
 
 def verdict(text: str) -> str | None:
-    """The last verdict line in a review, PASS or FAIL, or None without one."""
+    """The review's verdict, PASS or FAIL, or None without a verdict line.
+
+    The last verdict line is not trusted alone: a review whose findings name a
+    bug fails, whatever its verdict line says.
+    """
     found = VERDICT.findall(text)
-    return found[-1] if found else None
+    if not found:
+        return None
+    return "FAIL" if BUG.search(text) else found[-1]
 
 
 def build_prompt(work: Path, base: str, sha: str, about: str, diff: str, diff_file: Path) -> str:

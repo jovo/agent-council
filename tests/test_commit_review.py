@@ -42,6 +42,15 @@ class VerdictTest(unittest.TestCase):
     def test_bold_verdict_is_read(self):
         self.assertEqual(cr.verdict("**VERDICT: FAIL**"), "FAIL")
 
+    def test_a_bug_finding_fails_a_pass_verdict(self):
+        self.assertEqual(cr.verdict("1. [bug] a.py:3: wrong\nVERDICT: PASS\n"), "FAIL")
+
+    def test_a_bold_bug_finding_fails_a_pass_verdict(self):
+        self.assertEqual(cr.verdict("1. `a.py:3` — **bug**: wrong\n\nVERDICT: PASS"), "FAIL")
+
+    def test_risks_and_nits_pass(self):
+        self.assertEqual(cr.verdict("1. [risk] a.py:3\n2. [nit] b.py:1\nVERDICT: PASS"), "PASS")
+
     def test_no_verdict(self):
         self.assertIsNone(cr.verdict("looks fine, VERDICT: PASS in prose"))
 
@@ -82,12 +91,12 @@ class MainTest(unittest.TestCase):
 
     def test_pass_writes_the_review_and_exits_zero(self):
         self.change()
-        self.fake_reviewer("1. nit: name\nVERDICT: PASS\n")
+        self.fake_reviewer("1. [nit] name\nVERDICT: PASS\n")
         out = self.dir / "review.md"
         self.assertEqual(cr.main([str(self.repo), "base", "--out", str(out)]), 0)
         text = out.read_text()
         self.assertIn("Verdict: PASS", text)
-        self.assertIn("1. nit: name", text)
+        self.assertIn("1. [nit] name", text)
         self.assertIn("Change x", self.prompt)
         self.assertIn("Rules.", self.prompt)
         self.assertIn("x = 2", self.prompt)
