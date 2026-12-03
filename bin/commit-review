@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Review a range of commits with a model from another lab, and give a verdict.
+
+Usage: commit-review CHECKOUT BASE --out FILE [--reviewer codex|gemini]
+
+CHECKOUT is a git checkout at the commit to review. BASE is the commit or ref
+it is compared with, such as origin/main. The review covers
+`git diff BASE...HEAD` in CHECKOUT, with the commit messages and the
+repository's AGENTS.md and CLAUDE.md. It is written to FILE, with the
+commit, the reviewer and the verdict at the top.
+
+The reviewer reports numbered findings, each a bug, a risk or a nit, and ends
+with a verdict line. The verdict is FAIL when any finding is a bug, and PASS
+otherwise. The script exits 0 on PASS, 2 on FAIL, and 1 when no review was
+written. So a job queued after it, as `pueue add --after`, runs only on PASS.
+
+It shares pr-review's watchdog: the reviewer's stdin is /dev/null, and a
+reviewer that never starts, stalls or overruns is killed and tried once more.
+Codex reviews by default.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load_pr_review():
+    loader = importlib.machinery.SourceFileLoader("pr_review", str(HERE / "pr-review"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(loader.name, module)
+    loader.exec_module(module)
+    return module
+
+
+pr = _load_pr_review()
+
+PROMPT = """You are reviewing commits {base}..{sha} as a model from a different lab than their author.
+They are about to be run to produce research results, so a bug here means wrong results.
+
+The commit is checked out at {work}. Do not edit any file. Its commit messages, its
+diff against {base}, and the repository's agent rules are below. Read a source file
+only when the diff alone does not settle a question.
+
+Look for correctness bugs first: code that fails, gives wrong results, or silently
+misbehaves, and tests that do not test what they claim. Then broken repository rules.
+Then nits. Report numbered findings. Give each one a file:line, with the path relative to the
+repository root, a severity (bug, risk or nit), and a concrete failure scenario. Call a
+finding a bug only when it would make the code fail or its results wrong.
+
+End with one last line, exactly `VERDICT: FAIL` if any finding is a bug, and exactly
+`VERDICT: PASS` otherwise.
+
+## Commit messages
+
+{about}
+
+## Repository rules
+
+{rules}
+
+## Diff
+
+{diff}
+"""
+
+VERDICT = re.compile(r"^\s*\**VERDICT:\s*(PASS|FAIL)\**\s*$", re.MULTILINE)
+
+
+def git(work: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL, timeout=pr.GIT_TIMEOUT).stdout
+
+
+def verdict(text: str) -> str | None:
+    """The last verdict line in a review, PASS or FAIL, or None without one."""
+    found = VERDICT.findall(text)
+    return found[-1] if found else None
+
+
+def build_prompt(work: Path, base: str, sha: str, about: str, diff: str, diff_file: Path) -> str:
+    """The prompt, with the diff inline unless it would pass pr-review's size limit."""
+    fields = dict(base=base, sha=sha[:12], work=work, about=about or "(none)", rules=pr.repo_rules(work))
+    prompt = PROMPT.format(diff=f"```diff\n{diff.rstrip()}\n```", **fields)
+    if len(prompt.encode()) <= pr.MAX_PROMPT:
+        return prompt
+    return PROMPT.format(diff=f"(The diff is {len(diff):,} characters, too long to include. "
+                              f"Read it from {diff_file}.)", **fields)
+
+
+def log(msg: str) -> None:
+    print(f"[commit-review {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("checkout", type=Path)
+    ap.add_argument("base")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--reviewer", choices=["codex", "gemini"], default="codex")
+    ap.add_argument("--startup", type=float, default=120)
+    ap.add_argument("--stall", type=float, default=600)
+    ap.add_argument("--timeout", type=float, default=2400)
+    a = ap.parse_args(argv)
+
+    work = a.checkout.resolve()
+    sha = git(work, "rev-parse", "HEAD").strip()
+    diff = git(work, "diff", f"{a.base}...HEAD")
+    if not diff.strip():
+        log(f"no changes between {a.base} and {sha[:7]}, nothing to review")
+        return 0
+    about = git(work, "log", "--format=%h %s%n%n%b", f"{a.base}..HEAD")
+    pr.STATE.mkdir(parents=True, exist_ok=True)
+    box = Path(tempfile.mkdtemp(prefix=f"commit-review-{sha[:7]}-", dir=pr.STATE))
+    (box / "commits.diff").write_text(diff)
+    prompt = build_prompt(work, a.base, sha, about, diff, box / "commits.diff")
+    outcome = pr.Outcome(False, "not run")
+    for attempt in (1, 2):
+        out, err = box / f"review-{attempt}.md", box / f"review-{attempt}.err"
+        cmd, ready = pr.reviewer_cmd(a.reviewer, prompt, work, out, box)
+        log(f"attempt {attempt}: {Path(cmd[0]).name} reviewing {sha[:7]}, logs in {box}")
+        outcome = pr.run_watched(cmd, str(work if a.reviewer == "codex" else box), out, err, ready=ready,
+                                 startup=a.startup, stall=a.stall, total=a.timeout)
+        if outcome.ok and verdict(outcome.text):
+            break
+        if outcome.ok:
+            outcome = pr.Outcome(False, "the review has no verdict line")
+        log(f"attempt {attempt} failed: {outcome.reason}")
+    if not outcome.ok:
+        log(f"no review after two tries: {outcome.reason}")
+        return 1
+    result = verdict(outcome.text)
+    name = {"codex": "Codex", "gemini": "Gemini"}[a.reviewer]
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(f"# Review of {sha}\n\nReviewer: {name}, run by `commit-review`.\n"
+                     f"Base: {a.base}\nVerdict: {result}\n\n{outcome.text}\n")
+    log(f"verdict {result}, written to {a.out}")
+    return 0 if result == "PASS" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
