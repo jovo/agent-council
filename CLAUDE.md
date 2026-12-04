@@ -119,6 +119,9 @@ each agent's work isolated until it merges.
   Do not start a second review. Read the comment and fix what it finds.
   Each PR gets one review. Do not rerun `pr-review` after fixes. Any other call to `codex exec`
   or `agy -p` takes `< /dev/null`, or it waits forever on stdin.
+- A repository may list light paths in `.github/light-paths`. A PR that
+  changes only those gets the label `review-not-needed` instead of a review.
+  The repository's own rules say whether it may merge without asking me.
 - Before running code for results, have a model from a different lab
   review it, and fix what it finds. Results from unreviewed code are not
   committed or reported.

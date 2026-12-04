@@ -21,6 +21,13 @@ overall limit. A run past --timeout is killed. A killed or failed run is
 retried once. If both tries fail, or the script fails before a review exists,
 the PR gets a comment that says why and the label review-failed.
 
+A repository may list light paths in .github/light-paths on its base
+branch: one regular expression per line, matched against each changed path,
+with blank lines and lines starting with # left out. A PR whose every changed
+path matches one needs no review. The script labels it review-not-needed and
+runs no reviewer. It reads the list from the base branch, so a PR cannot add
+itself to it.
+
 A PR gets one review. The script skips a PR labeled reviewed-codex or
 reviewed-gemini. Remove the label to review it again. A PR labeled
 review-failed is reviewed again.
@@ -55,7 +62,9 @@ LABELS = {
     "reviewed-codex": ("0e8a16", "Reviewed by Codex (pr-review)"),
     "reviewed-gemini": ("0e8a16", "Reviewed by Gemini (pr-review)"),
     "review-failed": ("d93f0b", "The automatic cross-lab review failed"),
+    "review-not-needed": ("c5def5", "Changes only light paths, so no cross-lab review (pr-review)"),
 }
+LIGHT_PATHS = ".github/light-paths"
 
 PROMPT = """You are reviewing pull request {ref} as a model from a different lab than its author.
 Its title is: {title}
@@ -266,6 +275,14 @@ def reviewer_cmd(reviewer: str, prompt: str, work: Path, out: Path, box: Path) -
              "--sandbox", "--disable-slash-commands", "--output-format", "text", "--add-dir", str(work)], None)
 
 
+def is_light(patterns: str, files: list[str]) -> bool:
+    """True when files is not empty and each file matches a pattern in patterns,
+    the text of a light-paths file."""
+    regexes = [re.compile(line.strip()) for line in patterns.splitlines()
+               if line.strip() and not line.strip().startswith("#")]
+    return bool(files) and bool(regexes) and all(any(r.search(f) for r in regexes) for f in files)
+
+
 def ensure_label(repo: str, name: str) -> None:
     color, desc = LABELS[name]
     gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc, "--force", check=False)
@@ -375,6 +392,15 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
         git(clone, "fetch", "-q", "origin", f"+refs/pull/{number}/head:refs/pr/{number}",
             f"+refs/heads/{base}:refs/remotes/origin/{base}")
         sha = git(clone, "rev-parse", f"refs/pr/{number}").strip()
+        files = git(clone, "diff", "--name-only", f"origin/{base}...{sha}").splitlines()
+        shown = subprocess.run(["git", "-C", str(clone), "show", f"origin/{base}:{LIGHT_PATHS}"],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+        if shown.returncode == 0 and is_light(shown.stdout, files):
+            log(f"{ref} at {sha[:7]} changes only light paths, so it needs no review")
+            if not a.no_post:
+                ensure_label(repo, "review-not-needed")
+                gh("pr", "edit", str(number), "--repo", repo, "--add-label", "review-not-needed", check=False)
+            return 0
         git(clone, "worktree", "add", "-q", "--detach", str(work), sha)
     log(f"{ref} at {sha[:7]}: reviewer {reviewer}")
     try:

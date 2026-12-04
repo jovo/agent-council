@@ -162,6 +162,14 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pr.pick_reviewer("> Generated with [Codex]", "x", []), "codex")
         self.assertEqual(pr.pick_reviewer("", "feature", []), "codex")
 
+    def test_is_light(self):
+        pats = "# prose and the plan\n^docs/\n\n^experiments/plan\\.toml$\n^[^/]*\\.md$\n"
+        self.assertTrue(pr.is_light(pats, ["docs/a.md", "experiments/plan.toml", "README.md"]))
+        self.assertFalse(pr.is_light(pats, ["docs/a.md", "src/x.py"]))
+        self.assertFalse(pr.is_light(pats, ["src/README.md"]))
+        self.assertFalse(pr.is_light(pats, []))
+        self.assertFalse(pr.is_light("# only a comment\n", ["docs/a.md"]))
+
     def test_a_crash_before_the_review_is_posted(self):
         posted = []
         saved = pr.gh, pr.post, pr.STATE
