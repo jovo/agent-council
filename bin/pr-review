@@ -400,6 +400,8 @@ def review(a: argparse.Namespace, repo: str, number: int, box: Path) -> int:
             if not a.no_post:
                 ensure_label(repo, "review-not-needed")
                 gh("pr", "edit", str(number), "--repo", repo, "--add-label", "review-not-needed", check=False)
+                for stale in (n for n in LABELS if n != "review-not-needed"):
+                    gh("pr", "edit", str(number), "--repo", repo, "--remove-label", stale, check=False)
             return 0
         git(clone, "worktree", "add", "-q", "--detach", str(work), sha)
     log(f"{ref} at {sha[:7]}: reviewer {reviewer}")
