@@ -103,7 +103,8 @@ Agents from several labs may work in one repository at the same time. Keep
 each agent's work isolated until it merges.
 
 - One task, one branch, one worktree, one pull request. Branch from the
-  latest `origin/main`. Do not edit the main checkout.
+  latest `origin/main`. Do not edit the main checkout. A scratch worktree
+  for exploration has no task, issue or pull request.
 - Claim a task before starting: assign or label its GitHub issue, and open
   an issue if none exists. Leave tasks another agent has claimed.
 - Keep each pull request to one purpose. Before asking to merge, update the
@@ -124,7 +125,10 @@ each agent's work isolated until it merges.
   The repository's own rules say whether it may merge without asking me.
 - Before running code for results, have a model from a different lab
   review it, and fix what it finds. Results from unreviewed code are not
-  committed or reported.
+  committed or reported. Exploratory runs are exempt. They run from a
+  scratch worktree, write outside every repository, and are never
+  committed, shown or reported. A result worth keeping is rerun from
+  reviewed code.
 - Keep runtime state inside your worktree: point shared state directories
   (run folders, caches, databases) at a folder in the worktree, and run any
   server on a free port.
