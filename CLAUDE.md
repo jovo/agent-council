@@ -129,9 +129,9 @@ each agent's work isolated until it merges.
   scratch worktree, write outside every repository, and are never
   committed, shown or reported. A result worth keeping is rerun from
   reviewed code.
-- Keep runtime state inside your worktree: point shared state directories
-  (run folders, caches, databases) at a folder in the worktree, and run any
-  server on a free port.
+- Except for exploratory runs, keep runtime state inside your worktree:
+  point shared state directories (run folders, caches, databases) at a
+  folder in the worktree, and run any server on a free port.
 - Do not touch another agent's worktree or branch. Remove your worktree
   after its pull request merges or closes.
 
