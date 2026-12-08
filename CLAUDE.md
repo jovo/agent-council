@@ -124,14 +124,16 @@ each agent's work isolated until it merges.
   changes only those gets the label `review-not-needed` instead of a review.
   The repository's own rules say whether it may merge without asking me.
 - Before running code for results, have a model from a different lab
-  review it, and fix what it finds. Results from unreviewed code are not
-  committed or reported. Exploratory runs are exempt. They run from a
-  scratch worktree, write outside every repository, and are never
-  committed, shown or reported. A result worth keeping is rerun from
-  reviewed code.
-- Except for exploratory runs, keep runtime state inside your worktree:
-  point shared state directories (run folders, caches, databases) at a
-  folder in the worktree, and run any server on a free port.
+  review it, and fix what it finds. Code merged to `main` through its
+  reviewed pull request counts as reviewed. Runs from any code may be kept
+  in a private run store outside the worktree, such as prolearn-dev, but a
+  figure, page or claim draws only on runs of reviewed code. Exploratory
+  runs need no review, and are never shown or reported. A result worth
+  keeping is rerun from reviewed code.
+- Except for exploratory runs and runs bound for a run store, keep runtime
+  state inside your worktree: point shared state directories (run folders,
+  caches, databases) at a folder in the worktree, and run any server on a
+  free port.
 - Do not touch another agent's worktree or branch. Remove your worktree
   after its pull request merges or closes.
 
