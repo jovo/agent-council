@@ -1,6 +1,6 @@
 ---
 name: documents
-description: Rules for equations, citations, and tables in Markdown documents (papers, chapters, memos, reports, grants). Use whenever the task writes or edits display math, adds or fixes citations or a bibliography, or creates a table.
+description: Rules for equations, citations, and tables in Markdown documents (papers, chapters, memos, reports, grants). Use whenever the task writes or edits display or inline math, adds or fixes citations or a bibliography, or creates a table.
 ---
 
 # Documents
@@ -21,6 +21,8 @@ description: Rules for equations, citations, and tables in Markdown documents (p
 - **Use `\middle|` for conditioning bars** (e.g., in expectations: `\mathbb{E}[\cdots \middle| \cdots]`).
 - **Keep long equations on one line** where possible. If multi-line, use simple array rows with `\\` between them.
 - **Test critical equations** by viewing the committed `.md` file on GitHub before finalizing — GitHub's preview is the gold standard.
+
+**Claude app rendering:** The Claude app's Markdown pane guesses which `$...$` spans are math and shows the rest as plain text, so valid LaTeX often fails there. The `pseudocode` skill lists its rules under "Math that renders in Markdown". They apply to every Markdown file with math, not only to pseudocode. Before showing one, run `python3 ~/.claude/skills/pseudocode/scripts/math_lint.py FILE.md` and fix every line it reports.
 
 ## Citations
 
