@@ -27,6 +27,8 @@ NN-key/
   src/key.txt       its text
   figures/innovation.svg
   figures/fig1.png  the main result
+  figures/try.svg   its figure
+  try.py            the Try it experiment
 ```
 
 ## Sections
@@ -38,7 +40,20 @@ Each section is a paragraph with a bold run-in heading, and each heading after P
 3. **Innovation.** One swap, shown as an equation contrast. Put the prior method's step and the new step in one `array`, one row each, and colour the swapped term red with a scoped group, `{\color{red}...}`. Add a shared row for what both then do, such as the fit. Say in words what changed and what stayed the same: model, loss, optimizer, data. Define every term the reader might not share, such as "label". The swap names its place in a step of the pipeline: experience, model, training, inference or evaluation.
 4. **Limitation.** The price of the innovation: a requirement the prior method did not have, such as an expert that must be queryable every round, extra compute, or a stronger assumption. Keep every section about the paper alone. Do not mention the user's projects, goals or reading list.
 5. **Result.** What the new method did in practice against the prior methods the paper compared, on each benchmark that matters. Quote the paper's own numbers where it gives them. Then the one figure that shows the main result.
-6. **Theory.** Bounds, reductions and guarantees go last, kept apart from practice. Show how the swap in the Innovation equation changes the bound, as a `before → after` equation. Close with a table of the state of the art at the time: method, what it returns, its cost, and its guarantee.
+6. **Try it.** One paragraph on `try.py`: the command that runs it, what it compares, the one knob worth turning, and what the reader should see when they turn it. Report the number the script printed when you ran it. Say where the toy's result differs from the paper's, and what the toy is too small to show. Then the script's figure, `figures/try.svg`, with a caption.
+7. **Theory.** Bounds, reductions and guarantees go last, kept apart from practice. Show how the swap in the Innovation equation changes the bound, as a `before → after` equation. Close with a table of the state of the art at the time: method, what it returns, its cost, and its guarantee.
+
+## Try it script
+
+`try.py` lets the reader feel the swap. It runs the prior step and the new step from the Innovation equation, with everything else held fixed: the same task, model, loss, optimizer, data budget and seeds. It is not a reproduction of the paper.
+
+- Write it from the paper, not from the paper's code or any other repository.
+- Keep it to one file under about 150 lines, using only `numpy` and `matplotlib`, or `torch` when the swap needs gradients. It runs on a laptop CPU in under two minutes with `uv run --with numpy --with matplotlib python try.py`.
+- Build the smallest task in which the swap matters. Pick one where the prior method fails for the reason the paper names, not for an unrelated one.
+- Run several seeds. Print one comparison number with its seed count, and save one SVG figure of both methods to `figures/try.svg`, with the prior method dashed.
+- Expose the knob that moves the gap as a command-line flag, such as noise, horizon or data size.
+- Run it before writing the Try it paragraph. If the gap does not appear, fix the task or say plainly that the toy does not show it. Never tune the toy until it shows the paper's headline number.
+- Some papers resist a toy: benchmarks, datasets and results that appear only at scale. For those, the script shows the mechanism and the paragraph says what it leaves out.
 
 ## Badge row
 
@@ -71,4 +86,4 @@ uv run --with matplotlib python SKILL_DIR/scripts/taxonomy_badge.py figures/inno
 
 ## Example
 
-[example.md](example.md) is the DAgger summary written to this layout. Its figures are not included.
+[example.md](example.md) is the DAgger summary written to this layout, and [example_try.py](example_try.py) is its `try.py`. Its badge row and Try it figure are in `figures/`. Its Figure 1, cropped from the paper, is not included.
