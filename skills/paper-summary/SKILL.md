@@ -48,7 +48,7 @@ The badge row shows the eight top-level branches of [taxonomy.md](taxonomy.md) a
 uv run --with matplotlib python SKILL_DIR/scripts/taxonomy_badge.py figures/innovation.svg 6.5 2.3.1 8.1
 ```
 
-Each argument after the width is a taxonomy id, and its first number picks the branch to fill. The leaf itself is named in the Innovation text.
+`SKILL_DIR` is the directory of this skill. Each argument after the width is a taxonomy id, and its first number picks the branch to fill. The leaf itself is named in the Innovation text.
 
 ## Main result figure
 
@@ -62,7 +62,7 @@ Each argument after the width is a taxonomy id, and its first number picks the b
 
 - Follow the `documents` skill for equations: `$$\begin{array}…\end{array}\tag{N}$$`, numbered in order, with every symbol defined in prose before its first use.
 - The Claude app pane guesses which `$...$` spans are math. Follow the rules in the `pseudocode` skill under "Math that renders in Markdown". Write `\ast` for a star and brace every subscript and superscript, as in `\pi^{\ast}` and `T^{2}`. Keep each inline formula under 60 characters.
-- Run `python3 SKILL_DIR/../pseudocode/scripts/math_lint.py FILE.md` before showing the file, where `SKILL_DIR` is the directory of this skill,, and fix every line it reports.
+- Run `python3 SKILL_DIR/../pseudocode/scripts/math_lint.py FILE.md` before showing the file, where `SKILL_DIR` is the directory of this skill, and fix every line it reports.
 
 ## Prose
 
