@@ -78,7 +78,7 @@ def main():
     p.add_argument("--rounds", type=int, default=10)
     p.add_argument("--steps", type=int, default=2000, help="labelled states per round")
     p.add_argument("--seeds", type=int, default=5)
-    p.add_argument("--out", default="try.png")
+    p.add_argument("--out", default="figures/try.svg")
     a = p.parse_args()
 
     test = 20000
@@ -97,14 +97,14 @@ def main():
     plt.figure(figsize=(4.5, 3.2))
     for m, color, ls in (("bc", "tab:red", "--"), ("dagger", "tab:blue", "-")):
         mu, sd = curves[m].mean(0), curves[m].std(0)
-        plt.plot(r, mu, color=color, ls=ls, marker="o", label=m)
+        plt.plot(r, mu, color=color, ls=ls, lw=2, marker="o", label=m)
         plt.fill_between(r, mu - sd, mu + sd, color=color, alpha=0.15, lw=0)
-    plt.axhline(expert_rate, color="k", ls=":", label="expert")
+    plt.axhline(expert_rate, color="k", ls=":", lw=2, label="expert")
     plt.xlabel("round")
     plt.ylabel("falls per 1000 steps")
     plt.legend(frameon=False)
     plt.tight_layout()
-    plt.savefig(a.out, dpi=150)
+    plt.savefig(a.out)
     print(f"saved {a.out}")
 
 
