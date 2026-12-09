@@ -23,6 +23,8 @@ In DAgger the learner drives, and at each state it reaches the expert says what 
 
 *__Figure 1.__ DAgger (blue) drove falls per lap to zero, while SMILe (dashed) and behavior cloning (dotted) kept falling. Ross et al. 2011, Figure 2, fair use.*
 
+**Try it: watch cloning keep falling.** `try.py` drives a car in a lane, where noise jostles its velocity and leaving the lane is a fall. The learner is a lookup table that drives straight in any state it never saw. Both methods add 2000 expert-labelled states per round. Cloning takes them from the expert's drives, and DAgger from its own. Run `uv run --with numpy --with matplotlib python try.py`. After 10 rounds over 5 seeds, cloning fell 0.57 times per 1000 steps and DAgger 0.14. Raise `--noise` to 0.02 to start more small errors, and both fall more often, 1.31 against 0.50. Raise `--cell` to 0.1 to let the table generalize, and cloning falls 0.18 times while DAgger never falls. Unlike in the paper, cloning here keeps improving, since the expert's own noisy drives slowly cover more states.
+
 **Theory.** Refitting on all of $\mathcal{D}$ is Follow-The-Leader, a no-regret online learner for strongly convex $\ell$. The paper reduces imitation to it. With task cost $J$, let $T$ be the horizon, $\epsilon$ the per-step error, and $u$ the most one mistake adds to future cost. The swap in Eq. (2) changes the bound, and only DAgger pairs a linear bound with one fixed policy:
 
 $$\begin{array}{l} J(\hat\pi) \le J(\pi^{\ast}) + T^{2}\epsilon \quad\longrightarrow\quad J(\hat\pi) \le J(\pi^{\ast}) + uT\epsilon + O(1) \end{array}\tag{3}$$
