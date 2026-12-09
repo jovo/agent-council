@@ -22,7 +22,7 @@ description: Rules for equations, citations, and tables in Markdown documents (p
 - **Keep long equations on one line** where possible. If multi-line, use simple array rows with `\\` between them.
 - **Test critical equations** by viewing the committed `.md` file on GitHub before finalizing — GitHub's preview is the gold standard.
 
-**Claude app rendering:** The Claude app's Markdown pane guesses which `$...$` spans are math and shows the rest as plain text, so valid LaTeX often fails there. The `pseudocode` skill lists its rules under "Math that renders in Markdown". They apply to every Markdown file with math, not only to pseudocode. Before showing one, run `python3 ~/.claude/skills/pseudocode/scripts/math_lint.py FILE.md` and fix every line it reports.
+**Claude app rendering:** The Claude app's Markdown pane guesses which `$...$` spans are math and shows the rest as plain text, so valid LaTeX often fails there. The `pseudocode` skill lists its rules under "Math that renders in Markdown". They apply to every Markdown file with math, not only to pseudocode. Before showing one, run `python3 SKILL_DIR/../pseudocode/scripts/math_lint.py FILE.md`, where `SKILL_DIR` is the directory of this skill, and fix every line it reports.
 
 ## Citations
 
