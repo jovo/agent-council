@@ -243,6 +243,24 @@ class Parsing(unittest.TestCase):
         self.assertIsNone(hook.pr_url("ready", "", "GraphQL: Could not resolve to a PullRequest"))
         self.assertEqual(hook.label(url), "review neurodata/prolearn#165")
 
+    def test_hook_reads_pueue_statuses_as_strings_or_dicts(self):
+        tasks = {"1": {"label": "review o/r#1", "status": {"Done": {"result": "Success"}}},
+                 "2": {"label": "review o/r#2", "status": {"Running": {"start": "t"}}},
+                 "3": {"label": "review o/r#3", "status": "Queued"}}
+
+        def run(*a, **k):
+            return hook.subprocess.CompletedProcess(a, 0, hook.json.dumps({"tasks": tasks}), "")
+
+        saved = hook.subprocess.run
+        hook.subprocess.run = run
+        try:
+            self.assertFalse(hook.already_queued("review o/r#1"))
+            self.assertTrue(hook.already_queued("review o/r#2"))
+            self.assertTrue(hook.already_queued("review o/r#3"))
+            self.assertFalse(hook.already_queued("review o/r#4"))
+        finally:
+            hook.subprocess.run = saved
+
 
 if __name__ == "__main__":
     unittest.main()
