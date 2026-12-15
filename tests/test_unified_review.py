@@ -519,7 +519,7 @@ class Calls(unittest.TestCase):
         self.assertNotIn("--add-dir", seen["cmd"])
 
     def test_gemini_runs_on_agy_never_cursor(self):
-        self.assertEqual([ur.PANELISTS[m][0] for m in ("argon", "gemini")], ["agy", "agy"])
+        self.assertEqual([ur.PANELISTS[m][0] for m in ("argon", "neon", "gemini")], ["agy"] * 3)
         self.assertEqual(ur.FACTCHECK_PANELISTS["gemini"][0], "agy")
         self.assertEqual(ur.PANELISTS["grok"][0], "cursor")
         with mock.patch.object(ur, "cursor_models", lambda: {}), mock.patch.object(ur, "agy_models", lambda: {}), \
@@ -2116,6 +2116,7 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(p("gpt-5.6-luna-xhigh"), ("Luna", "5.6", "Extra high"))
         self.assertEqual(p("gpt-5.5-extra-high-fast"), ("GPT", "5.5", "Extra high, fast"))
         self.assertEqual(p("gemini-3.8-flash-low"), ("Flash", "3.8", "Low"))
+        self.assertEqual(p("gemini-4-neon-medium"), ("Neon", "4", "Medium"))
         self.assertEqual(p("cursor-grok-4.6-medium"), ("Grok", "4.6", "Medium"))
         self.assertEqual(p("kimi-k3-low"), ("Kimi", "K3", "Low"))
 
@@ -2518,7 +2519,7 @@ class TwoLab(unittest.TestCase):
         return r, {g["rep"]["title"]: g for g in r["groups"]}
 
     def test_default_is_three_models_two_reviewers_and_a_claude_mediator(self):
-        self.assertEqual(ur.DEFAULT_PANEL, ["gpt", "argon"])
+        self.assertEqual(ur.DEFAULT_PANEL, ["gpt", "neon"])
         self.assertTrue(ur.MEDIATOR.startswith("claude:"))
 
     def test_agreed_problem_goes_in_the_main_review_and_needs_no_mediator(self):
