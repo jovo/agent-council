@@ -73,7 +73,7 @@ that change.
 Default to markdown (.md) for documents. Marp markdown for slide decks.
 Don't produce .docx or .pptx unless I explicitly ask.
 
-Some tasks have their own skills in `~/github/agent-council/skills`: `logic` (the logic of an argument), `statistics` (experimental design and inference from data), `figures`, `documents` (equations, citations, tables), `papers-and-proposals`, `pdf`, `slides`, `pseudocode` (algorithms in any document), `prfaq` (Amazon-style PR/FAQs, line by line), `plain-words` (keep a draft to common English words), and `unified-review` (reviews of drafts, including the reviewer rules and output format). Load the matching skill for those tasks.
+Some tasks have their own skills in `~/github/agent-council/skills`: `logic` (the logic of an argument), `statistics` (experimental design and inference from data), `figures`, `documents` (equations, citations, tables), `papers-and-proposals`, `paper-summary` (one-page summaries of a paper), `pdf`, `slides`, `pseudocode` (algorithms in any document), `prfaq` (Amazon-style PR/FAQs, line by line), `plain-words` (keep a draft to common English words), and `unified-review` (reviews of drafts, including the reviewer rules and output format). Load the matching skill for those tasks.
 
 # Engineering conventions (for code work)
 
@@ -173,7 +173,7 @@ files, and what each design lets you conclude.
 
 ## Process
 
-- Give all feedback on text in the `unified-review` output format, even a quick opinion in chat: number each point sequentially across the whole response, and follow each point at once with its inline revision of the current file text (`~~deleted~~`, `🟢 **added**`). Every deletion renders as strikeout, never as literal tildes: keep each `~~` touching the struck text, with spaces outside. Never use a `diff` code block for prose. Read the current text from disk first, since I edit between turns.
+- Give all feedback on text in the `unified-review` output format, even a quick opinion in chat: number each point sequentially across the whole response, and follow each point at once with its inline revision of the current file text (~~deleted~~, 🟢 **added**). Every deletion renders as strikeout, never as literal tildes: keep each `~~` touching the struck text, with spaces outside. Never use a `diff` code block for prose. Read the current text from disk first, since I edit between turns.
 - If a decision must be made and I have not specified an answer, do not assume one. Ask me.
 - Never restore content the user deleted. The user edits files directly, often during a session. If something you remember is gone, treat the deletion as deliberate. If its absence breaks something (a dangling reference, a broken layout), say so and ask before restoring it.
 - Commit and push freely to your own task branch. Ask before merging, and before any push to `main`.
