@@ -15,7 +15,12 @@ then reports per tier:
 A finding is about the planted flaw when it quotes the planted passage and its
 title or point uses one of the case's signal words, such as "6.8" or
 "contradict" for a number the prose and table disagree on. A finding that only
-comments on the same sentence does not count.
+comments on the same sentence does not count. Neither does one that names the
+flaw but quotes another sentence, such as the conclusion it undermines, so the
+counts are lower bounds.
+
+unified-review swaps in or drops a reviewer that is not available, so the report
+names the models that reviewed, and warns when they are not the panel asked for.
 
 Every run reviews in its own runs folder, so earlier reviews, decisions, and
 versions of the drafts never carry over. Results go to a JSON file and a
@@ -29,6 +34,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -97,6 +103,12 @@ def match(results, text, passage, signals):
     return {"raised": raised, "reported": False, "tier": None, "finding": None}
 
 
+def reviewers(done):
+    """How many reviews each set of models made, most first: [["gpt", "argon"], 12], ..."""
+    sets = Counter(tuple(res.get("reviewers_ok") or []) for res, _ in done.values() if res is not None)
+    return [[list(ms), n] for ms, n in sets.most_common()]
+
+
 def summarize(rows):
     """Counts per tier and overall: n, raised, reported, tier correct, control flagged."""
     out = {}
@@ -117,6 +129,10 @@ def report(meta, rows, summary):
              f"`{','.join(meta['panel'])}` · {summary['All']['n']} planted flaws in {meta['drafts']} drafts · "
              f"{meta['minutes']} min" + (" · no control" if not meta["control"] else ""),
              "",
+             "Reviewed by: " + ", ".join(f"`{','.join(ms) or 'none'}` ({n})" for ms, n in meta["reviewers"]) + ".",
+             *(["", "**Warning:** some reviews did not use the panel asked for, so do not compare this run with one that did."]
+               if any(set(ms) != set(meta["panel"]) for ms, _ in meta["reviewers"]) else []),
+             "",
              "| Tier | Raised | Reported | Right tier (of reported) | Lost at vote | Control flagged |",
              "|---|---|---|---|---|---|"]
     for tier in TIERS + ["All"]:
@@ -124,7 +140,8 @@ def report(meta, rows, summary):
         lines.append(f"| {tier} | {frac(s['raised'], s['n'])} | {frac(s['reported'], s['n'])} | "
                      f"{frac(s['tier_correct'], s['reported'])} | {frac(s['lost_at_vote'], s['raised'])} | "
                      f"{frac(s['control'], s['n']) if meta['control'] else '–'} |")
-    lines += ["", "A finding counts when it quotes the planted passage and uses one of the case's signal words. "
+    lines += ["", "A finding counts when it quotes the planted passage and uses one of the case's signal words, "
+              "so the counts are lower bounds. "
               "Flaws are nested in drafts, so these are counts, not independent samples. "
               "A control flag means the clean draft drew the same kind of finding on that passage.",
               "", "<details><summary>Per case</summary>", "",
@@ -191,7 +208,7 @@ def main():
             row["control"] = match(ctl, texts[c["draft"]], c["old"], c["signals"])["reported"] if ctl else None
         rows.append(row)
     commit, dirty = git_state()
-    meta = {"date": time.strftime("%Y-%m-%d %H:%M"), "commit": commit, "dirty": dirty, "panel": panel,
+    meta = {"date": time.strftime("%Y-%m-%d %H:%M"), "commit": commit, "dirty": dirty, "panel": panel, "reviewers": reviewers(done),
             "drafts": len(texts), "control": control, "minutes": round((time.time() - t0) / 60),
             "failed": failed, "control_seconds": {n: s for n, (_, s) in done.items() if n.startswith("control-")}}
     summary = summarize(rows)

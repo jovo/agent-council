@@ -68,10 +68,21 @@ class Bench(unittest.TestCase):
         self.assertEqual(s["Major"], {"n": 2, "raised": 2, "reported": 1, "tier_correct": 1, "lost_at_vote": 1, "control": 0})
         self.assertEqual(s["All"]["n"], 2)
         meta = {"date": "d", "commit": "abc", "dirty": False, "panel": ["claude"], "drafts": 1, "minutes": 3,
-                "control": True, "failed": ["c"]}
+                "control": True, "failed": ["c"], "reviewers": [[["claude"], 2]]}
         md = rb.report(meta, rows, s)
         self.assertIn("| Major | 2/2 | 1/2 | 1/1 | 1/2 | 0/2 |", md)
         self.assertIn("| c | Nitpick | review failed |", md)
+        self.assertNotIn("Warning", md)
+
+    def test_report_names_who_reviewed_and_warns_when_the_panel_changed(self):
+        got = rb.reviewers({"a": ({"reviewers_ok": ["gpt"]}, 1), "b": ({"reviewers_ok": ["gpt"]}, 1),
+                            "c": ({"reviewers_ok": ["gpt", "argon"]}, 1), "d": (None, 1)})
+        self.assertEqual(got, [[["gpt"], 2], [["gpt", "argon"], 1]])
+        meta = {"date": "d", "commit": "abc", "dirty": False, "panel": ["gpt", "argon"], "drafts": 1, "minutes": 3,
+                "control": True, "failed": [], "reviewers": got}
+        md = rb.report(meta, [], rb.summarize([]))
+        self.assertIn("Reviewed by: `gpt` (2), `gpt,argon` (1).", md)
+        self.assertIn("**Warning:**", md)
 
 
 if __name__ == "__main__":
