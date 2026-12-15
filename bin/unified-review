@@ -166,8 +166,9 @@ def runnable(binary):
 # break ties. Claude comes first, then Grok (via cursor-agent).
 STANDINS = ["claude", "grok"]
 # The fact-check runs in the background, so speed costs nothing there. Use the
-# stronger models for Claude and GPT (each CLI's default). Gemini uses
-# Hydrogen Low, the fast model at its lowest setting.
+# stronger models for Claude and GPT (each CLI's default). `gemini` uses
+# Hydrogen Low, the fast model at its lowest setting. `neon`, on the default
+# panel, keeps its review model, Neon Medium.
 FACTCHECK_PANELISTS = {
     "claude": ("claude", None, "Claude"),
     "gpt": ("codex", None, "GPT (Codex default)"),
