@@ -58,7 +58,8 @@ def already_queued(name: str) -> bool:
                        stdin=subprocess.DEVNULL, timeout=20)
     for t in json.loads(r.stdout).get("tasks", {}).values():
         status = t.get("status")
-        live = status in LIVE or (isinstance(status, dict) and bool(set(status) & LIVE))
+        # pueue 4 gives each status as a one-key dict, such as {"Done": {...}}.
+        live = status in LIVE if isinstance(status, str) else bool(set(status or {}) & LIVE)
         if live and t.get("label") == name:
             return True
     return False
