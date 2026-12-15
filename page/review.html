@@ -42,7 +42,8 @@ header{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px so
 .meta{color:var(--muted);font-size:14px}
 .spacer{flex:1}
 main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr);gap:24px;padding:16px 24px 80px;max-width:1400px;margin:0 auto}
-#draft{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:24px 32px}
+#draft{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:24px 32px}
+#selbar{position:absolute;left:14px;width:4px;border-radius:2px;background:var(--focus);pointer-events:none}
 #draft p{margin:0 0 .9em;white-space:pre-wrap}
 #draft.pdf p{white-space:normal}  /* a PDF's text breaks at its old line ends; let it flow */
 #draft h1{font-size:26px;margin:.2em 0 .6em}#draft h2{font-size:21px;margin:1.2em 0 .5em}#draft h3,#draft h4{font-size:17px;margin:1em 0 .4em}
@@ -59,7 +60,7 @@ main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr);gap:2
 .hl{border-radius:3px;cursor:pointer;padding:1px 0}
 .hl.Major{background:var(--crit)}.hl.Minor{background:var(--subs)}.hl.Nitpick{background:var(--pol)}
 .hl.declined{background:transparent;border-bottom:1px dotted var(--faint)}
-.hl.sel{outline:2px solid var(--focus);outline-offset:1px}
+.hl.sel{text-decoration:underline 3px var(--focus);text-underline-offset:4px;text-decoration-skip-ink:none}
 #side{position:sticky;top:110px;align-self:start;display:flex;flex-direction:column;gap:12px;max-height:calc(100vh - 126px);overflow-y:auto;padding-bottom:12px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
 .sev{font-size:13px}.sev.Major{color:var(--crit-ink)}.sev.Minor{color:var(--subs-ink)}.sev.Nitpick{color:var(--pol-ink)}
@@ -84,7 +85,15 @@ input.note{width:100%;border:1px solid var(--line);border-radius:6px;padding:4px
 .menu .sep{border-top:1px solid var(--line);margin:5px 0}
 .menu .sub>.menu{display:none;position:absolute;top:-7px;right:100%;max-height:70vh;overflow-y:auto}
 .menu .sub:hover>.menu{display:block}
-.hl.flash{animation:flash 1.2s ease-out}
+#updmenu label{display:flex;gap:8px;align-items:flex-start;padding:6px 12px;cursor:pointer}#updmenu label .meta{display:block;font-size:13px}
+#updmenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}#updmenu .row{padding:6px 12px}
+.hl.flash,#draft [data-a].flash,.dsp.flash{animation:flash 1.2s ease-out}
+.dsp{white-space:pre-wrap;background:var(--pol);border-radius:3px}
+.stages{margin:10px 0 0;font-size:15px}
+.stage{padding:6px 0;border-bottom:1px solid var(--line)}
+.stage.running>b{color:var(--ink)}.stage.done>b,.stage.done .models{color:var(--muted)}.stage .failed{color:var(--crit-ink)}
+.models{display:flex;flex-wrap:wrap;gap:4px 18px;margin:2px 0 0 20px;font-size:14px}
+.joblog pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,Menlo,monospace;color:var(--muted);margin:6px 0 0}
 @keyframes flash{0%{box-shadow:0 0 0 4px var(--focus)}100%{box-shadow:0 0 0 0 transparent}}
 #card{cursor:pointer}
 .ico{display:inline-block;width:15px;height:15px;vertical-align:-2px;background-color:currentColor;-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center}
@@ -100,6 +109,7 @@ body.dropping{outline:3px dashed var(--muted);outline-offset:-8px}
 .list .listhead .title{font-size:15px}.list div{padding:3px 0;cursor:pointer;color:var(--muted)}.list div.cur{color:var(--ink)}
 .err{color:var(--crit-ink);font-size:14px;margin-top:8px}
 .qa{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+.overall{background:var(--bg);border-radius:8px;padding:8px 12px;margin:8px 0}
 .q{font-size:14px;margin-bottom:8px}.ans{margin:0 0 12px;font-size:15px}.who{font-size:13px;color:var(--muted)}
 .ans button{margin-top:6px}
 .slidebreak{font-size:13px;color:var(--faint);border-top:1px solid var(--line);margin:28px 0 10px;padding-top:6px}
@@ -119,7 +129,7 @@ kbd{font-family:ui-monospace,Menlo,monospace;font-size:12px;border:1px solid var
     <span class="meta" id="tally"></span>
     <span class="mb" id="dl" title="Download the review, or the edited draft"></span>
     <button id="openbtn" title="Choose another file in Finder and review it in a new tab">Open…</button>
-    <button id="update" title="Run a new review of the current text">Re-review</button>
+    <span style="position:relative"><button id="update" title="Run a new review: review again, start over, iterate, or fact-check">Re-review ▾</button><div id="updmenu" class="menu" hidden></div></span>
   </div>
   <div class="row meta" id="fail" style="margin-top:4px"></div>
   <div class="row" style="margin-top:8px">
@@ -138,7 +148,7 @@ kbd{font-family:ui-monospace,Menlo,monospace;font-size:12px;border:1px solid var
 <div id="droptoast" class="card" hidden style="position:fixed;right:24px;bottom:24px;z-index:5;font-size:15px;max-width:480px"></div>
 <script>
 const SEV = ["Major", "Minor", "Nitpick"];
-const TAGS = ["Unanimous", "Majority", "Contested"];
+const TAGS = ["Solo", "Unanimous", "Majority", "Contested", "Disputed", "Fixes differ"];
 const KINDS = ["Logic", "Evidence", "Clarity", "Style"];
 let S = null, cur = null, filt = {kind: "All", form: "All", sev: "All", tag: "All", status: "Open"}, mode = null, lastRun = null;
 let commentOpen = false, passage = "";  // passage: text selected in the draft that the next Ask is about
@@ -255,12 +265,133 @@ document.addEventListener("click", () => { if (openMenu) { openMenu = null; rend
 // Pandoc's identifier for a heading, so [text](#section-name) links resolve.
 const slug = t => t.toLowerCase().replace(/<[^>]+>|\[@[^\]]*\]|[*_`]/g, "").replace(/[^\p{L}\p{N}_\-.\s]/gu, "")
   .trim().replace(/\s+/g, "-").replace(/^[^\p{L}]+/u, "") || "section";
+// Every id the draft renders carries this prefix, and so does every #link in it, so a
+// heading such as "# Draft" cannot take the id of a page element such as #draft.
+const anchor = id => "d-" + id;
+
+// A slide deck is shown rendered by Marp with the deck theme (base.css), in an
+// iframe so the theme's CSS cannot touch the page. Each finding is outlined on
+// its slide. The Markdown view keeps double-click editing.
+let deckView = "rendered", SLIDES = null, slidesKey = null;
+const deckToggle = () => `<div class="row meta" style="margin-bottom:10px">View: ` +
+  ["rendered", "markdown"].map(v => v === deckView ? `<b>${v === "rendered" ? "Slides" : "Markdown"}</b>`
+    : `<a class="dv" data-v="${v}" style="cursor:pointer">${v === "rendered" ? "Slides" : "Markdown"}</a>`).join(" · ") +
+  (deckView === "rendered" ? ` <span>· double-click a slide to edit its Markdown</span>` : "") + `</div>`;
+function wireToggle(d) {
+  d.querySelectorAll("a.dv").forEach(a => a.onclick = () => { deckView = a.dataset.v; render(); });
+}
+const plain = t => (t || "").replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+  .replace(/<[^>]+>/g, " ").replace(/[*_`#>|]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+function slideFrame() { return document.getElementById("deckframe"); }
+function renderSlides() {
+  const d = document.getElementById("draft");
+  if (!SLIDES || SLIDES.text !== S.text) {
+    if (!d.querySelector("#deckframe")) d.innerHTML = deckToggle() + `<p class="meta">Rendering the slides…</p>`;
+    wireToggle(d);
+    const want = S.text;
+    api("/api/slides").then(r => { SLIDES = {...r, text: want}; if (S.text === want) renderSlides(); });
+    return;
+  }
+  if (SLIDES.error) {
+    d.innerHTML = deckToggle() + `<p class="reason">${esc(SLIDES.error)}. Showing the Markdown instead.</p>`;
+    wireToggle(d); deckView = "markdown"; return;
+  }
+  let fr = slideFrame();
+  const key = SLIDES.html.length + ":" + SLIDES.css.length + ":" + S.text.length;
+  if (!fr || slidesKey !== key) {
+    slidesKey = key;
+    d.innerHTML = deckToggle() + `<iframe id="deckframe" style="width:100%;border:0;display:block" title="Rendered slides"></iframe>`;
+    wireToggle(d);
+    fr = slideFrame();
+    fr.onload = () => { labelSlides(fr); decorate(fr); sizeFrame(fr); };
+    fr.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><base href="${SLIDES.base}"><style>${SLIDES.css}</style><style>
+      html,body{margin:0;background:transparent}
+      .marpit>svg{display:block;width:100%;height:auto;margin:0 0 22px;box-shadow:0 1px 6px rgba(0,0,0,.35)}
+      .lab{font:13px -apple-system,sans-serif;color:#888;margin:0 0 4px}
+      .hl{outline:4px solid var(--c);outline-offset:3px;cursor:pointer;border-radius:4px}
+      .hl.sel{outline-width:8px}
+      .hl.Critical{--c:#e0645a}.hl.Substantive{--c:#e3a83b}.hl.Polish{--c:#5b97d6}
+    </style></head><body>${SLIDES.html}</body></html>`;
+  } else if (fr.contentDocument && fr.contentDocument.readyState === "complete") decorate(fr);
+}
+function labelSlides(fr) {
+  fr.contentDocument.querySelectorAll(".marpit > svg").forEach((svg, i) => {
+    const lab = fr.contentDocument.createElement("div");
+    lab.className = "lab"; lab.textContent = `Slide ${i + 1}`;
+    svg.before(lab);
+    svg.ondblclick = () => editSlide(i + 1);
+  });
+}
+function sizeFrame(fr) {
+  const doc = fr.contentDocument;
+  if (doc) fr.style.height = doc.documentElement.scrollHeight + "px";
+}
+function decorate(fr) {
+  const doc = fr.contentDocument; if (!doc) return;
+  doc.querySelectorAll(".hl").forEach(e => { e.classList.remove("hl", "sel", "Critical", "Substantive", "Polish"); delete e.dataset.n; });
+  const svgs = [...doc.querySelectorAll(".marpit > svg")];
+  for (const f of S.findings) {
+    if (!f.slide || f.status === "accepted" || f.status === "declined" || !shown(f)) continue;
+    const svg = svgs[f.slide - 1]; if (!svg) continue;
+    const sec = [...svg.querySelectorAll("section")].find(x => !x.dataset.marpitAdvancedBackground || x.dataset.marpitAdvancedBackground === "content") || svg;
+    const head = plain(f.old || f.quote).slice(0, 30);
+    // The smallest element on the slide whose text holds the start of the quoted passage, else the slide.
+    const els = head ? [...sec.querySelectorAll("h1,h2,h3,h4,p,li,td,th,blockquote,figcaption,span,div")]
+      .filter(e => plain(e.textContent).includes(head)).sort((a, b) => a.textContent.length - b.textContent.length) : [];
+    const el = els[0] || svg;
+    if (el.dataset.n) continue;  // already marks a more severe or earlier finding
+    el.classList.add("hl", f.severity); if (f.n === cur) el.classList.add("sel");
+    el.dataset.n = f.n;
+    el.onclick = e => { e.stopPropagation(); select(f.n, false); };
+  }
+}
+function editSlide(n) {
+  deckView = "markdown"; render();
+  const start = (S.slide_starts || [])[n - 1];
+  if (start == null) return;
+  const el = [...document.querySelectorAll("#draft [data-a]")].find(e => +e.dataset.b > start);
+  if (el) { centerOn(el); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
+}
+function hlEl(n) {  // a finding's highlight: in the page, or on a rendered slide
+  const fr = S.deck && deckView === "rendered" ? slideFrame() : null;
+  if (fr && fr.contentDocument) {
+    const el = fr.contentDocument.querySelector(`.hl[data-n="${n}"]`);
+    return el ? {el, top: fr.getBoundingClientRect().top + el.getBoundingClientRect().top, h: el.getBoundingClientRect().height} : null;
+  }
+  const el = document.querySelector(`.hl[data-n="${n}"]`);
+  return el ? {el, top: el.getBoundingClientRect().top, h: el.offsetHeight} : null;
+}
+function scrollToHl(n, flash) {
+  const h = hlEl(n); if (!h) return;
+  window.scrollTo({top: Math.max(0, h.top + window.scrollY - window.innerHeight / 2 + h.h / 2)});
+  if (flash) { h.el.classList.remove("flash"); void h.el.offsetWidth; h.el.classList.add("flash"); }
+}
+window.addEventListener("resize", () => { const fr = slideFrame(); if (fr) sizeFrame(fr); placeBar(); });
+
+// A running review's progress, as the upload page shows it: each stage, each model's state in it, and the log.
+const clock = s => s < 60 ? `${s} s` : `${Math.floor(s / 60)} m ${String(s % 60).padStart(2, "0")} s`;
+let logOpen = false;  // the Log stays open across the page's refreshes
+document.addEventListener("toggle", e => { if (e.target.classList && e.target.classList.contains("joblog")) logOpen = e.target.open; }, true);
+function progress(j) {
+  if (!j || !j.running) return "";
+  const mark = {done: "✓", failed: "✗", running: "…"};
+  return `<div class="stages">` + (j.stages || []).map(st => `<div class="stage ${st.state}"><b>${mark[st.state]} ${esc(st.label)}</b>` +
+    (st.secs ? ` <span class="meta">${clock(st.secs)}</span>` : "") +
+    (st.models.length ? `<div class="models">` + st.models.map(m => `<span class="${m.state}">${mark[m.state]} ${esc(m.name)}` +
+      ` <span class="meta">${esc(m.note || (m.state === "running" && st.state === "running" ? "working" : ""))}</span></span>`).join("") + `</div>` : "") +
+    `</div>`).join("") + `</div>` +
+    ((j.log || []).length ? `<details class="joblog meta"${logOpen ? " open" : ""}><summary>Log</summary><pre>${esc(j.log.join("\n"))}</pre></details>` : "");
+}
+
+// A Re-review is running: the old review is set aside until the new one lands. Iterate keeps showing each round.
+const rereviewing = () => !!(S && S.job && S.job.running && S.job.kind !== "iterate");
 
 function renderDraft() {
+  if (S.deck && deckView === "rendered") { renderSlides(); return; }
   const text = S.text, N = text.length, marks = new Array(N).fill(null);
-  const order = f => SEV.indexOf(f.severity) * 1000 + f.n;
+  const order = f => f.n === cur ? -1 : SEV.indexOf(f.severity) * 1000 + f.n;  // the selected finding shows whole
   for (const f of S.findings) {
-    if (!f.span || f.status === "accepted" || !shown(f)) continue;
+    if (!f.span || f.status === "accepted" || !shown(f) || rereviewing()) continue;
     const [ms, me] = f.mark || f.span;  // the words the change touches, else the whole passage
     for (let i = ms; i < me; i++) if (!marks[i] || order(f) < order(marks[i])) marks[i] = f;
   }
@@ -269,10 +400,13 @@ function renderDraft() {
   // spans (citations, anchors) are drawn as a token in place of their source.
   const hide = new Array(N).fill(false), tok = new Array(N).fill(""), bold = new Array(N).fill(false),
     ital = new Array(N).fill(false), link = new Array(N).fill(null), script = new Array(N).fill(""), under = new Array(N).fill(false);
+  // Spaces a script check found, such as a double space, drawn so they can be seen: chk holds the check's id.
+  const chk = new Array(N).fill("");
+  for (const c of S.checks || []) for (const [a, b] of c.spans || []) for (let k = a; k < b; k++) chk[k] = c.id;
   const taken = (a, b) => { for (let k = a; k < b; k++) if (hide[k]) return true; return false; };
   const hideRange = (a, b) => { for (let k = a; k < b; k++) hide[k] = true; };
   const refNum = Object.fromEntries((S.refs || []).map((r, k) => [r.key, k + 1]));
-  const citeLink = n => `<a class="cite" href="#ref-${n}">${n}</a>`;
+  const citeLink = n => `<a class="cite" href="#${anchor("ref-" + n)}">${n}</a>`;
   if (window.katex) {  // $$display$$ and $inline$ math, by pandoc's rules: no space inside the dollars, no digit after
     for (const m of text.matchAll(/\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?![\s$])((?:\\.|[^$\n\\])+?)(?<!\s)\$(?!\d)/g)) {
       try { tok[m.index] = katex.renderToString(m[1] || m[2], {displayMode: !!m[1], throwOnError: true}); }
@@ -282,7 +416,7 @@ function renderDraft() {
   }
   // Footnotes: a mark [^id] draws as a superscript number, in order of first use, linked
   // to its note. A note [^id]: text starts its own paragraph, as pandoc writes it.
-  const fnNum = {}, fnSeen = new Set(), fnId = id => "fn-" + id.replace(/[^\w-]/g, "_");
+  const fnNum = {}, fnSeen = new Set(), fnId = id => anchor("fn-") + id.replace(/[^\w-]/g, "_");
   for (const m of text.matchAll(/\[\^([^\]\s]+)\](?!:)/g)) fnNum[m[1]] ??= Object.keys(fnNum).length + 1;
   for (const m of text.matchAll(/\[\^([^\]\s]+)\](:[ \t]*)?/g)) {
     if (taken(m.index, m.index + m[0].length)) continue;
@@ -346,14 +480,15 @@ function renderDraft() {
     hide[a] = hide[b - 1] = true;
     for (let k = a + 1; k < b - 1; k++) ital[k] = true;
   }
-  const href = t => t.startsWith("#") || /^https?:\/\//.test(t) ? t : null;
+  const href = t => t.startsWith("#") ? "#" + anchor(t.slice(1)) : /^https?:\/\//.test(t) ? t : null;
   const segs = (i, b) => {
     let out = "";
     while (i < b) {
-      const f = marks[i], bo = bold[i], it = ital[i], ln = link[i], sc = script[i], un = under[i]; let j = i;
-      while (j < b && marks[j] === f && bold[j] === bo && ital[j] === it && link[j] === ln && script[j] === sc && under[j] === un) j++;
+      const f = marks[i], bo = bold[i], it = ital[i], ln = link[i], sc = script[i], un = under[i], ck = chk[i]; let j = i;
+      while (j < b && marks[j] === f && bold[j] === bo && ital[j] === it && link[j] === ln && script[j] === sc && under[j] === un && chk[j] === ck) j++;
       let seg = "";
       for (let k = i; k < j; k++) seg += tok[k] + (hide[k] ? "" : esc(text[k]));
+      if (ck && seg) seg = `<span class="dsp" data-c="${ck}" title="Two or more spaces">${seg}</span>`;
       if (sc && seg) seg = `<${sc}>${seg}</${sc}>`;
       if (un && seg) seg = `<u>${seg}</u>`;
       if (it && seg) seg = `<i>${seg}</i>`;
@@ -430,7 +565,7 @@ function renderDraft() {
     }
     if (h) {
       const id = slug(text.slice(a + h[0].length, b));
-      html += `<h${h[1].length} id="${esc(id)}"${at(a, b)}>${segs(a + h[0].length, b)}</h${h[1].length}>`;
+      html += `<h${h[1].length} id="${esc(anchor(id))}"${at(a, b)}>${segs(a + h[0].length, b)}</h${h[1].length}>`;
       continue;
     }
     // Lines before the first list item are a paragraph; list items follow, one per line.
@@ -448,17 +583,32 @@ function renderDraft() {
       : `<p${/^\[\^[^\]\s]+\]:/.test(raw) ? ' class="fnote"' : ""}${at(a, b)}>${segs(a, b)}</p>`;
   }
   if (S.refs && S.refs.length) {  // the book's format: PLOS style from pandoc, DOI linked
-    html += `<h2 id="references">References</h2><ol class="refs">` + S.refs.map((r, k) => `<li id="ref-${k + 1}">` +
+    html += `<h2 id="${anchor("references")}">References</h2><ol class="refs">` + S.refs.map((r, k) => `<li id="${anchor("ref-" + (k + 1))}">` +
       (r.html || (r.text ? esc(r.text) + (r.url ? ` <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a>` : "")
                          : `${esc(r.key)} <span class="meta">(not in the bibliography)</span>`)) + `</li>`).join("") + `</ol>`;
   }
   const d = document.getElementById("draft");
-  d.innerHTML = html;
+  d.innerHTML = (S.deck ? deckToggle() : "") + html;
+  wireToggle(d);
   d.querySelectorAll("ol.refs a[href^='http']").forEach(e => { e.target = "_blank"; e.rel = "noopener"; });
   d.querySelectorAll(".hl").forEach(e => e.onclick = () => select(+e.dataset.n, false));
   if (!S.readonly) d.querySelectorAll("[data-a]").forEach(e => e.ondblclick = () => editBlock(e));
   d.classList.toggle("pdf", !!S.pdf);
+  placeBar();
 }
+
+// A bar in the left margin spans the lines of the selected passage.
+function placeBar() {
+  const d = document.getElementById("draft");
+  d.querySelector("#selbar")?.remove();
+  const rs = [...d.querySelectorAll(".hl.sel")].flatMap(e => [...e.getClientRects()]);
+  if (!rs.length) return;
+  const top = Math.min(...rs.map(r => r.top)), bottom = Math.max(...rs.map(r => r.bottom)), at = d.getBoundingClientRect();
+  const bar = document.createElement("div");
+  bar.id = "selbar"; bar.style.top = `${top - at.top - d.clientTop}px`; bar.style.height = `${bottom - top}px`;
+  d.appendChild(bar);
+}
+document.fonts.ready.then(() => S && placeBar());
 
 // Whether saving a paragraph also reviews it, and how much: remembered in this browser.
 let editPref = {on: true, what: "passage"};
@@ -517,7 +667,10 @@ function renderCard() {
   }
   el.innerHTML = `<div class="sev ${f.severity}">${f.n}. ${f.severity}${f.kind ? " · " + kindOf(f) : ""}${f.form === "question" ? " · Question" : ""} · ${f.tag}${f.added ? " · from your edit" : ""}</div>
     <div class="title">${esc(f.title)} <span class="flagged">${flagged}</span></div>${f.severity === "Nitpick" ? "" : `<p class="point">${inline(pointOf(f))}</p>`}
-    ${f.body.includes("~~") || f.body.includes("🟢") ? `<div class="diff">${f.old != null && f.new != null ? revHtml(f) : diffHtml(f.body)}</div>` : ""}
+    ${(f.old != null && f.new != null) || f.body.includes("~~") || f.body.includes("🟢") ? `<div class="diff">${f.old != null && f.new != null ? revHtml(f) : diffHtml(f.body)}</div>` : ""}
+    ${f.alts && f.alts[0] && f.alts[0].unreviewed ? `<p class="meta">This fix is the mediator's own, not reviewed by the panel.</p>` : ""}
+    ${(f.alts || []).length > 1 ? f.alts.slice(1).map(a => `<p class="meta">Fix ${esc(a.label)}${a.unreviewed ? ", not reviewed by the panel" : ` from ${esc(a.by)}`} (Accept applies Fix ${esc(f.alts[0].label)}):</p><div class="diff">${marks(esc(a.fix))}</div>`).join("") : ""}
+    ${f.ruling ? `<p class="meta">${esc(f.ruling)}</p>` : ""}
 
     ${S.readonly && !f.status ? `<p class="reason">Read-only: make this change in the source document.</p>` : ""}
     ${!S.readonly && !f.status && !f.applicable && !f.editable && f.form !== "question" ? `<p class="reason">Cannot apply here: ${esc(f.reason || "it is about the whole draft")}.</p>` : ""}
@@ -566,9 +719,18 @@ function revHtml(a) {
 
 const ANSWER = "My answer: ";  // the author's answer to a question finding, sent to the panel as a question
 
+// One recommendation weighed from the panel's answers, above them, once every panelist has answered.
+function overall(o, answers) {
+  if (!o || o.status === "none") return "";
+  const box = body => `<div class="overall"><div class="who"><b>Overall</b></div>${body}</div>`;
+  if (o.status === "pending") return box(`<div class="meta">${Object.values(answers).some(a => a.status === "pending") ? "Waiting for every panelist to answer…" : "Weighing the answers…"}</div>`);
+  if (o.status === "failed") return box(`<div class="err">No recommendation: ${esc(o.reason || "the model call failed")}</div>`);
+  return box(`<div>${inline(o.text)}</div>`);
+}
+
 function thread(f) {
   if (!f.questions || !f.questions.length) return "";
-  return f.questions.map((q, k) => `<div class="qa"><div class="q">${q.question.startsWith(ANSWER) ? "You answered: " + esc(q.question.slice(ANSWER.length).split("\n\nPropose the edit")[0]) : "You asked: " + esc(q.question)}</div>` +
+  return f.questions.map((q, k) => `<div class="qa"><div class="q">${q.question.startsWith(ANSWER) ? "You answered: " + esc(q.question.slice(ANSWER.length).split("\n\nPropose the edit")[0]) : "You asked: " + esc(q.question)}</div>` + overall(q.overall, q.answers) +
     Object.entries(q.answers).map(([m, a]) => `<div class="ans"><div class="who">${icon(a.icon, a.label || a.model)}${a.seconds ? ` ${a.seconds} s` : ""}</div>` +
       (a.status === "pending" ? `<div class="meta">Thinking…</div>` : a.status === "failed" ? `<div class="err">No answer: ${esc(a.reason || "the model call failed")}</div>` :
         `<div>${inline(a.text)}</div>` + (a.old ? `<div class="diff" style="margin-top:6px">${revHtml(a)}</div>` +
@@ -604,7 +766,7 @@ askSel.onclick = () => {
 };
 
 function commentThreads() {
-  return (S.comments || []).map((c, k) => `<div class="qa">${c.passage ? `<div class="meta passage">About: “${esc(c.passage)}”</div>` : ""}<div class="q">You: ${esc(c.comment)}${c.focus ? " <span class='meta'>(focus for the next Re-review)</span>" : ""}</div>` +
+  return (S.comments || []).map((c, k) => `<div class="qa">${c.passage ? `<div class="meta passage">About: “${esc(c.passage)}”</div>` : ""}<div class="q">You: ${esc(c.comment)}${c.focus ? " <span class='meta'>(focus for the next Re-review)</span>" : ""}</div>` + overall(c.overall, c.answers) +
     Object.entries(c.answers).map(([m, a]) => `<div class="ans"><div class="who">${icon(a.icon, a.label || a.model || m)}${a.seconds ? ` ${a.seconds} s` : ""}</div>` +
       (a.status === "pending" ? `<div class="meta">Thinking…</div>` : a.status === "failed" ? `<div class="err">No answer: ${esc(a.reason || "the model call failed")}</div>` :
         `<div>${inline(a.text)}</div>` + (a.changes || []).map((ch, i) => `<div class="diff" style="margin-top:6px">${revHtml(ch)}</div>` +
@@ -628,7 +790,7 @@ function renderNits() {
   const row = r => r.f
     ? `<label class="nit" style="display:flex;gap:8px;align-items:baseline;margin:4px 0;font-size:14px">${box(r.f)}<span>${r.f.n}. ` +
       (r.f.severity === "Typo" ? `${diffHtml(r.f.body)} <span class="meta">· typo</span>` : `<a data-n="${r.f.n}" style="cursor:pointer">${esc(r.f.title)}</a>`) + `</span></label>`
-    : `<div class="nit chk" data-pos="${r.c.pos}" style="display:flex;gap:8px;align-items:baseline;margin:4px 0;font-size:14px;cursor:pointer"><span style="width:13px"></span>` +
+    : `<div class="nit chk" data-pos="${r.c.pos}" data-c="${r.c.id}" style="display:flex;gap:8px;align-items:baseline;margin:4px 0;font-size:14px;cursor:pointer"><span style="width:13px"></span>` +
       `<span>${r.c.id}. <span class="meta">line ${r.c.line}</span> ${esc(r.c.what)} <span class="meta">· found by the script</span>` +
       `${r.c.fix ? ` <button class="fixc" data-fix="${r.c.fix}">Fix</button>` : ""}</span></div>`;
   el.innerHTML = `<div class="listhead"><span class="title">Nitpicks</span> <span class="meta">${rows.length} open: ${parts.join(", ")} · click one to jump to it</span></div>` +
@@ -638,7 +800,8 @@ function renderNits() {
   el.querySelectorAll(".fixc").forEach(x => x.onclick = async e => { e.stopPropagation(); await api("/api/fix", {fix: x.dataset.fix}); load(); });
   el.querySelectorAll(".chk").forEach(x => x.onclick = () => {
     const pos = +x.dataset.pos;
-    const b = [...document.querySelectorAll("#draft [data-a]")].find(e => +e.dataset.a <= pos && pos < +e.dataset.b);
+    const b = document.querySelector(`#draft .dsp[data-c="${x.dataset.c}"]`)  // the marked spot, else its paragraph
+      || [...document.querySelectorAll("#draft [data-a]")].find(e => +e.dataset.a <= pos && pos < +e.dataset.b);
     if (b) { centerOn(b); b.classList.remove("flash"); void b.offsetWidth; b.classList.add("flash"); }
   });
   const acc = document.getElementById("accnits");
@@ -685,7 +848,7 @@ function renderSummary() {
   const er = S.edit_review;
   const fresh = er && er.status === "pending" ? `<div class="overview banner" style="margin:8px 0;font-size:14px">Reviewing your edit to “${esc(er.passage.slice(0, 80))}${er.passage.length > 80 ? "…" : ""}”. New findings appear at the end of the list, usually within a minute.</div>`
     : er && er.status === "failed" && !(S.job && S.job.running) ? `<div class="err" style="margin:8px 0">The review of your edit failed: ${esc(er.reason || "unknown error")}</div>`
-    : S.job && S.job.running ? `<div class="overview banner" style="margin:8px 0;font-size:14px">Reviewing the current text now. The new review replaces this one when the panel finishes, usually in a minute or two.</div>`
+    : S.job && S.job.running && S.job.kind === "iterate" ? `<div class="overview banner" style="margin:8px 0;font-size:14px">Iterating: ${esc(S.job.progress || "starting")}. Each round reviews the text, applies the findings the panel agrees on, and declines the rest. The page shows the newest review as each round finishes.</div>`
     : S.edited && !(er && er.status === "done") ? `<div class="overview banner" style="margin:8px 0;font-size:14px">The draft changed since this review. Click Re-review to review the current text.</div>` : "";
   el.innerHTML = `<div class="card overview" style="margin-bottom:12px"><div class="row"><span class="title" style="font-size:15px">Summary</span><span class="meta" style="font-size:13px;margin-left:8px">${sevs}</span><span class="spacer"></span><a id="closesum" class="meta" style="cursor:pointer">Hide</a></div>${fresh}${body}</div>`;
   el.querySelectorAll("a[data-n]").forEach(a => a.onclick = () => select(+a.dataset.n, true));
@@ -694,6 +857,12 @@ function renderSummary() {
 }
 
 function renderSide() {
+  const rr = rereviewing();
+  document.getElementById("side").style.display = rr ? "none" : "";  // CSS display beats the hidden attribute
+  if (rr) {
+    document.getElementById("overview").innerHTML = `<div class="overview banner" style="margin-bottom:12px;font-size:14px">Reviewing the current text now, for ${clock(S.job.elapsed || 0)}. The new review appears here when the panel finishes, usually in a minute or two.${progress(S.job)}</div>`;
+    return;
+  }
   renderSummary();
   renderNits();
   const el = document.getElementById("list"), fs = S.findings.filter(shown);
@@ -753,7 +922,7 @@ function render() {
   const acc = S.findings.filter(f => f.status === "accepted").length, dec = S.findings.filter(f => f.status === "declined").length;
   document.getElementById("tally").textContent = `${acc} accepted · ${dec} declined · ${S.findings.length - acc - dec} open`;
   const job = S.job && S.job.running;
-  const up = document.getElementById("update"); up.textContent = job ? "Reviewing…" : "Re-review"; up.disabled = !!job;
+  const up = document.getElementById("update"); up.textContent = !job ? "Re-review ▾" : S.job.kind === "iterate" ? "Iterating…" : "Reviewing…"; up.disabled = !!job;
   const openLogic = S.findings.filter(f => f.kind === "logic" && !f.status).length;
   if (logicAuto === null) { logicAuto = openLogic > 0; if (logicAuto) filt.kind = "Logic"; }
   if (logicAuto && !openLogic) { logicAuto = false; filt.kind = "All"; }
@@ -775,13 +944,26 @@ function select(n, scroll) {
     if (!shown(f)) filt.status = "All";
   }
   cur = n; mode = null; render();
-  const e = document.querySelector(`.hl[data-n="${n}"]`);
-  if (scroll && e) centerOn(e);
+  if (scroll) scrollToHl(n, false);
 }
 
 let polling = false, editSeen;  // editSeen: the last review of an edit already shown
 async function load() {
   S = await api("/api/state");
+  // Start over set the earlier reviews aside: say so until the new review lands.
+  document.getElementById("side").style.display = S.starting_over ? "none" : "";  // CSS display beats the hidden attribute
+  if (S.starting_over) {
+    const failed = S.job && !S.job.running && !S.job.ok;
+    document.getElementById("overview").innerHTML = "";
+    document.getElementById("draft").innerHTML = failed
+      ? `<div class="err">The new review of ${esc(S.name)} failed. Earlier reviews are in runs/forgotten. Click Re-review to try again.</div>`
+      : `<div class="overview banner" style="font-size:14px">Starting over: the panel is reviewing ${esc(S.name)} as its first version. The new review appears here when it finishes, usually in a minute or two.${progress(S.job)}</div>`;
+    document.getElementById("update").disabled = !failed;
+    document.getElementById("update").textContent = failed ? "Re-review ▾" : "Reviewing…";
+    document.getElementById("tally").textContent = "";
+    if (!failed) setTimeout(load, 3000);
+    return;
+  }
   if (lastRun && S.run !== lastRun) { cur = null; logicAuto = null; filt.kind = "All"; }
   lastRun = S.run;
   // When a review of an edit lands, go to its first new finding (not on the page's first load).
@@ -791,8 +973,8 @@ async function load() {
   if (jump) { const f = S.findings.find(x => x.added === first && !x.status); if (f) { cur = f.n; filt.status = "Open"; filt.kind = "All"; logicAuto = false; mode = null; } }
   if (mode) { renderSide(); } else render();
   if (jump && cur) select(cur, true);
-  const pending = S.findings.some(f => (f.questions || []).some(q => Object.values(q.answers).some(a => a.status === "pending")))
-    || (S.comments || []).some(c => Object.values(c.answers).some(a => a.status === "pending"))
+  const waiting = t => Object.values(t.answers).some(a => a.status === "pending") || (t.overall && t.overall.status === "pending");
+  const pending = S.findings.some(f => (f.questions || []).some(waiting)) || (S.comments || []).some(waiting)
     || (S.summary && S.summary.status === "pending") || S.findings.some(f => f.fill && f.fill.status === "pending")
     || (S.edit_review && S.edit_review.status === "pending");
   if ((S.comments || []).some(c => Object.values(c.answers).some(a => a.status === "pending"))) commentOpen = true;
@@ -858,12 +1040,7 @@ function centerOn(el) {
   const y = el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2 + el.offsetHeight / 2;
   window.scrollTo({top: Math.max(0, y)});
 }
-function goTo(n) {
-  const e = document.querySelector(`.hl[data-n="${n}"]`);
-  if (!e) return;
-  centerOn(e);
-  e.classList.remove("flash"); void e.offsetWidth; e.classList.add("flash");
-}
+function goTo(n) { scrollToHl(n, true); }
 document.getElementById("card").addEventListener("click", e => {
   if (e.target.closest("button, textarea, input, a, select")) return;
   if (cur != null) goTo(cur);
@@ -937,22 +1114,69 @@ async function download(what, fmt) {
 document.getElementById("openbtn").onclick = () => window.open(location.origin + "/open", "_blank");
 document.getElementById("sumbtn").onclick = () => { summaryOpen = !summaryOpen; renderSide(); if (summaryOpen) document.getElementById("side").scrollTop = 0; };
 document.getElementById("askbtn").onclick = () => { commentOpen = !commentOpen; renderSide(); const t = document.querySelector("#commentbox textarea"); if (t) { document.getElementById("side").scrollTop = 0; t.focus(); } };
-document.getElementById("update").onclick = async () => { await api("/api/update", {}); load(); };
+// Re-review opens a menu: the upload page's choices for a file reviewed before, plus the fact-check. Run starts it.
+document.getElementById("update").onclick = e => {
+  e.stopPropagation();
+  const m = document.getElementById("updmenu");
+  if (!m.hidden) { m.hidden = true; return; }
+  m.innerHTML = `<label><input type="radio" name="updmode" value="again" checked><span>Review again<span class="meta">Earlier reviews still apply: open findings carry over, points you declined stay hidden, and recently changed passages are held back.</span></span></label>
+    <label><input type="radio" name="updmode" value="fresh"><span>Start over<span class="meta">Set aside this file's earlier reviews, decisions, and versions (not deleted), and review the current text as version 1.</span></span></label>
+    ${S.readonly ? "" : `<label><input type="radio" name="updmode" value="iterate"><span>Iterate <input type="number" id="updrounds" value="3" min="1" max="10" style="width:3.5em;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:4px;font:inherit"> rounds<span class="meta">Each round reviews, applies the findings every voter agreed with (or Major and Minor findings a majority agreed with), declines the rest, and saves a snapshot beside the file. Stops early when a round applies nothing.</span></span></label>`}
+    <hr><label><input type="checkbox" id="updverify"><span>Also fact-check claims<span class="meta">Web search, about 2 more minutes. Writes factcheck.md.</span></span></label>
+    <div class="row"><button id="updrun">Run</button></div>`;
+  m.hidden = false;
+  m.onclick = ev => ev.stopPropagation();
+  // The loop does not fact-check, so the box is off while Iterate is chosen.
+  m.querySelectorAll("input[name=updmode]").forEach(r => r.onchange = () => {
+    const it = m.querySelector("input[name=updmode]:checked").value === "iterate";
+    document.getElementById("updverify").disabled = it;
+    if (it) document.getElementById("updverify").checked = false;
+  });
+  const rounds = document.getElementById("updrounds");
+  if (rounds) rounds.onfocus = () => { m.querySelector("input[value=iterate]").checked = true; m.querySelector("input[value=iterate]").onchange(); };
+  document.getElementById("updrun").onclick = async () => {
+    m.hidden = true;
+    const choice = m.querySelector("input[name=updmode]:checked").value;
+    try {
+      if (choice === "iterate") {
+        const n = parseInt(document.getElementById("updrounds").value, 10);
+        if (!(n >= 1 && n <= 10)) { alert("Give a number of rounds from 1 to 10."); return; }
+        await api("/api/iterate", {rounds: n});
+      } else await api("/api/update", {fresh: choice === "fresh", verify: document.getElementById("updverify").checked});
+    } catch (err) { alert(`Could not start: ${err.message}`); }
+    load();
+  };
+};
+document.addEventListener("click", () => { document.getElementById("updmenu").hidden = true; });
 document.getElementById("acceptall").onclick = async () => {
   // Typos live in the Nitpicks list, so they count as shown when nitpicks would be.
   const open = S.findings.filter(f => !f.status && (shown(f) || (f.severity === "Typo" && shown({...f, severity: "Nitpick"}))));
   // A change with a blank to fill is left out: it needs Fill or your own data, so it is accepted one by one.
   const todo = open.filter(f => f.applicable && !f.slot);
   // What cannot be applied (questions, malformed or misquoted changes) goes to the Word download as comments.
-  if (!todo.length) { alert("Nothing shown can be applied. Questions and changes to make by hand are comments in Download ▸ Edited draft ▸ Word."); return; }
-  if (!confirm(`Apply ${todo.length} change${todo.length > 1 ? "s" : ""} to ${S.name}?`)) return;
+  if (!todo.length) {
+    const q = open.filter(f => f.form === "question").length, hand = open.filter(f => !f.applicable && f.form !== "question").length;
+    const rest = [[q, "question", "questions", "to answer or decline"], [hand, "change", "changes", "to make by hand"],
+                  [open.length - q - hand, "change", "changes", "with a blank to fill"]]
+      .filter(([k]) => k).map(([k, one, many, why]) => `${k} ${k > 1 ? many : one} ${why}`);
+    alert(!open.length ? "Every shown finding is already accepted or declined."
+      : `No edits left to apply. Still open: ${rest.join(", ")}.` + (q || hand ? "\n\nQuestions and changes to make by hand are also comments in Download ▸ Edited draft ▸ Word." : ""));
+    return;
+  }
+  // Say why the count is below the "N shown" in the findings list.
+  const vis = S.findings.filter(shown);
+  const left = [[vis.filter(f => f.status).length, "already accepted or declined"],
+                [open.filter(f => !f.applicable).length, "to make by hand"],
+                [open.filter(f => f.applicable && f.slot).length, "with a blank to fill"]]
+    .filter(([k]) => k).map(([k, why]) => `${k} ${why}`);
+  if (!confirm(`Apply ${todo.length} change${todo.length > 1 ? "s" : ""} to ${S.name}?` + (left.length ? `\n\nOf the ${vis.length} shown, left out: ${left.join(", ")}.` : ""))) return;
   const failed = [];
   for (const f of todo) { try { await api("/api/accept", {n: f.n}); } catch (e) { failed.push(`${f.n}. ${f.title}: ${e.message}`); } }
   if (failed.length) alert(`${failed.length} could not be applied, often because an earlier change rewrote the same passage:\n\n${failed.join("\n")}`);
   load();
 };
 document.addEventListener("keydown", e => {
-  if (["TEXTAREA", "INPUT"].includes(e.target.tagName) || !S) return;
+  if (["TEXTAREA", "INPUT"].includes(e.target.tagName) || !S || rereviewing()) return;
   const vis = S.findings.filter(shown), i = vis.findIndex(f => f.n === cur);
   const f = vis[i];
   if (e.key === "j" && i < vis.length - 1) select(vis[i + 1].n, true);

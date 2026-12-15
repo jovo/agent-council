@@ -1,6 +1,6 @@
 ---
 name: documents
-description: Rules for equations, citations, and tables in Markdown documents (papers, chapters, memos, reports, grants). Use whenever the task writes or edits display math, adds or fixes citations or a bibliography, or creates a table.
+description: Rules for equations, citations, and tables in Markdown documents (papers, chapters, memos, reports, grants). Use whenever the task writes or edits display or inline math, adds or fixes citations or a bibliography, or creates a table.
 ---
 
 # Documents
@@ -22,9 +22,11 @@ description: Rules for equations, citations, and tables in Markdown documents (p
 - **Keep long equations on one line** where possible. If multi-line, use simple array rows with `\\` between them.
 - **Test critical equations** by viewing the committed `.md` file on GitHub before finalizing — GitHub's preview is the gold standard.
 
+**Claude app rendering:** The Claude app's Markdown pane guesses which `$...$` spans are math and shows the rest as plain text, so valid LaTeX often fails there. The `pseudocode` skill lists its rules under "Math that renders in Markdown". They apply to every Markdown file with math, not only to pseudocode. Before showing one, run `python3 SKILL_DIR/../pseudocode/scripts/math_lint.py FILE.md`, where `SKILL_DIR` is the directory of this skill, and fix every line it reports.
+
 ## Citations
 
-- **Which bibliography.** If the project uses a shared bibliography, follow that bibliography's own instructions. Otherwise follow the project's citation instructions. For a ready-made shared bibliography (Zotero, Better BibTeX, one `references.bib` for many repos, with agent instructions), see [jovo/bib](https://github.com/jovo/bib).
+- **Which bibliography.** If the project uses a shared bibliography, follow that bibliography's own instructions. Otherwise follow the project's citation instructions. For a ready-made shared bibliography (Paperpile, its GitHub export, one `references.bib` for many repos, with agent instructions), see [jovo/bib](https://github.com/jovo/bib).
 - Never invent a citation key. Look it up in the project's bibliography.
 - With pandoc, cite in prose as `[@Key]` or `[@Key1; @Key2]`. Do not hand-roll `[k]` numbers. Citeproc numbers references and collapses three or more consecutive ones into a range.
 - Include a DOI or stable URL for each entry. For open-access sources, note the license.
@@ -34,4 +36,5 @@ description: Rules for equations, citations, and tables in Markdown documents (p
 
 - Markdown pipe tables. Keep to ≤8 rows and ≤6 columns where possible; larger tables go in an appendix.
 - Number tables per chapter as `Table C.N`. Put `<a id="table-C-N"></a>` on its own line immediately above the italic caption, and reference every table from prose as a link: `[Table C.N](#table-C-N)` same-file, `[Table C.N](<chapter>.md#table-C-N)` cross-file.
+- Comparison tables: each column is something the paper claims matters, and each cell is filled. Group rows by kind, sort by completeness, and merge rows with the same values. Use ● ◐ ○ with lettered footnotes.
 - Every numeric column carries its unit in the header, e.g. "Conduction velocity (m/s)".

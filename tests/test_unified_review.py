@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import urllib.parse
 import zipfile
@@ -121,6 +122,46 @@ def vote(v, same="NONE", severity="Minor"):
     return {"vote": v, "severity": severity, "same": same, "reason": v}
 
 
+class PlainWords(unittest.TestCase):
+    def test_reference_section_lines_are_found(self):
+        text = "# Paper\n\nBody.\n\n## References\n\n[1] Zhao, Q. Title.\n\n## Appendix\n\nMore."
+        self.assertEqual(ur.reference_lines(text), {6, 7, 8})
+
+    def test_reference_headings_with_attributes_or_underlines_are_found(self):
+        self.assertEqual(ur.reference_lines("Body.\n\n## References {#refs}\n\n[1] Zhao.\n"), {4, 5})
+        self.assertEqual(ur.reference_lines("Body.\n\n## Bibliography ##\n[1] Zhao.\n"), {4})
+        setext = "Paper\n=====\n\nBody.\n\nReferences\n----------\n\n[1] Zhao.\n\nAppendix\n========\n\nMore."
+        self.assertEqual(ur.reference_lines(setext), {8, 9, 10})
+        self.assertEqual(ur.reference_lines("Body.\n\n  ## References\n\n[1] Zhao.\n"), {4, 5})
+        self.assertEqual(ur.reference_lines("Body.\n\n  References\n  ----\n[1] Zhao.\n"), {5})
+        self.assertEqual(ur.reference_lines("## References {draft}\n\nThe result holds.\n"), set())
+
+    def test_a_passage_review_gets_only_the_passage_flags(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "memo.md"
+            f.write_text("The photosynthesis rate rose.\n\nThe ornithology club met.\n")
+            b = ur.plain_words_block([f], only={3})
+        self.assertIn("ornithology", b)
+        self.assertNotIn("photosynthesis", b)
+
+    def test_the_block_lists_flagged_words_and_long_sentences_but_not_references(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "memo.md"
+            long = " ".join(["the dog ran to the house"] * 5) + "."
+            f.write_text(f"# Memo\n\nThe photosynthesis rate rose.\n\n{long}\n\n## References\n\n[1] Xylophonist, Q. Ornithology.\n")
+            b = ur.plain_words_block([f])
+        self.assertIn("L3: photosynthesis", b)
+        self.assertIn("L5 (30 words)", b)
+        self.assertNotIn("ornithology", b.lower())
+        self.assertIn("propose a split", b)
+
+    def test_no_block_for_a_plain_short_draft(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "memo.md"
+            f.write_text("The dog ran to the house.\n")
+            self.assertEqual(ur.plain_words_block([f]), "")
+
+
 class Parsing(unittest.TestCase):
     def test_request_bodies_have_route_specific_limits(self):
         self.assertEqual(ur.read_request_body({"Content-Length": "2"}, io.BytesIO(b"{}"), "POST", "/api/update"), b"{}")
@@ -155,6 +196,23 @@ class Parsing(unittest.TestCase):
         self.assertEqual(fs[0]["quote"], "Rome was founded in 1066.")
         self.assertEqual(fs[1]["quote"], "")
         self.assertIn("753 BC", fs[0]["body"])
+
+    def test_parse_work(self):
+        for said, want in (("new work", "new work"), ("New work (rerun)", "new work"), ("edit", "edit"), (None, "")):
+            fs = ur.parse_findings(finding_text("T", "q", "p", "~~a~~ 🟢 **b**", "Major", said))
+            self.assertEqual(fs[0]["work"], want)
+        self.assertIn("work: edit | new work", ur.review_prompt("draft", "", "rules"))
+
+    def test_group_work_follows_the_fix_shown(self):
+        byid = {"A1": {"work": "new work"}, "B1": {"work": "edit"}, "B2": {"work": "edit"}}
+        g = {"rep": {"work": "edit"}, "members": ["A1", "B1", "B2"]}
+        self.assertEqual(ur.group_work({**g, "alts": [{"id": "A1", "fix": "x"}]}, byid), "new work")
+        self.assertEqual(ur.group_work({**g, "alts": [{"id": "B1", "fix": "x"}]}, byid), "edit")
+        self.assertEqual(ur.group_work({**g, "alts": None}, byid), "edit")  # one reviewer: its own finding
+        own = {"by": "claude:opus", "fix": "x", "unreviewed": True}
+        self.assertEqual(ur.group_work({**g, "alts": [own]}, byid), "edit")  # mediator's fix: 2 of 3 say edit
+        self.assertEqual(ur.group_work({**g, "members": ["A1", "B1"], "alts": [own]}, byid), "new work")  # a tie
+        self.assertEqual(ur.group_work({"rep": {}, "members": ["C1"], "alts": [own]}, {"C1": {}}), "")
 
     def test_parse_question_form(self):
         fs = ur.parse_findings("=== FINDING\nseverity: Minor\nkind: clarity\nform: question\n"
@@ -245,6 +303,23 @@ class GroupingAndScoring(unittest.TestCase):
         self.assertEqual(g["severity"], "Minor")
         self.assertEqual(g["raised_by"], ["claude", "gpt"])
 
+    def test_a_diff_that_rewrites_the_quote_beats_one_that_only_adds(self):
+        owner = {"A": "claude", "B": "gpt", "C": "gemini"}
+        voters = ["claude", "gpt", "gemini"]
+        quote = "The marketplace gives contributors a local route to the cortex."
+        adds = finding("B1", quote)
+        adds["body"] = f"Local conflicts with cloud use.\n\n{quote} **🟢 Contributors authorize each transfer.**"
+        rewrites = finding("C1", quote)
+        rewrites["body"] = "Local conflicts with cloud use.\n\nThe marketplace gives contributors ~~a local~~ 🟢 **an authorized** route to the cortex."
+        # GPT's insert-only diff has the better votes, but it keeps the sentence the finding says is wrong.
+        votes = {"claude": {"B1": vote("agree"), "C1": vote("partial")},
+                 "gemini": {"B1": vote("agree")}, "gpt": {"C1": vote("partial")}}
+        g = ur.score_group([adds, rewrites], votes, voters, owner)
+        self.assertEqual(g["rep"]["id"], "C1")
+        # With no rewriting diff in the group, an insert-only diff still stands: it may fill an omission.
+        alone = ur.score_group([dict(adds)], votes, voters, owner)
+        self.assertEqual(alone["rep"]["id"], "B1")
+
 
 
 class Agreement(unittest.TestCase):
@@ -278,6 +353,7 @@ class Agreement(unittest.TestCase):
 class Calls(unittest.TestCase):
     def setUp(self):
         ur.FAILURES.clear()
+        ur.LEFT_OFF.clear()
         self.tmp = Path(tempfile.mkdtemp())
 
     def tearDown(self):
@@ -317,16 +393,205 @@ class Calls(unittest.TestCase):
             out = {"auth": '{"loggedIn": true}', "login": "Not logged in", "status": "Logged in as x"}[cmd[1]]
             return SimpleNamespace(returncode=0, stdout=out, stderr="")
         with mock.patch.object(ur.subprocess, "run", fake):
-            self.assertEqual(ur.preflight(["claude", "gpt", "gemini"]), ["claude", "gemini"])
+            self.assertEqual(ur.preflight(["claude", "gpt", "grok"]), ["claude", "grok"])
         self.assertEqual(ur.FAILURES[0]["model"], "gpt")
 
     def test_preflight_keeps_panelist_with_api_key(self):
         def fake(cmd, **kw):
             return SimpleNamespace(returncode=1, stdout="Not logged in", stderr="")
         with mock.patch.object(ur.subprocess, "run", fake), \
-                mock.patch.dict(ur.CHILD_ENV, {"CODEX_API_KEY": "k", "CURSOR_API_KEY": "k"}):
-            self.assertEqual(ur.preflight(["gpt", "gemini"]), ["gpt", "gemini"])
+                mock.patch.dict(ur.runtime.CHILD_ENV, {"CODEX_API_KEY": "k", "CURSOR_API_KEY": "k"}):
+            self.assertEqual(ur.preflight(["gpt", "grok"]), ["gpt", "grok"])
         self.assertEqual(ur.FAILURES, [])
+
+    def choose(self, panel, missing=(), logged_out=()):
+        checked = []
+
+        def fake_preflight(ms):
+            checked.extend(ms)
+            for m in ms:
+                if m in logged_out:
+                    ur.fail("preflight", m, "not logged in")
+            return [m for m in ms if m not in logged_out]
+        ur.FAILURES.clear()
+        ur.LEFT_OFF.clear()
+        with mock.patch.object(ur, "available", lambda m: m not in missing), \
+                mock.patch.object(ur, "preflight", fake_preflight), mock.patch.object(ur.runtime, "log", lambda *a: None):
+            return ur.choose_panel(panel), checked
+
+    def test_a_logged_out_panelist_is_not_tried_again_as_its_own_stand_in(self):
+        panel, checked = self.choose(["gpt", "gemini", "argon"], logged_out=("gpt",))
+        self.assertEqual(panel, ["gemini", "argon", "grok"])
+        self.assertEqual(checked.count("gpt"), 1)
+        self.assertEqual([f["model"] for f in ur.FAILURES], ["gpt"])
+
+    def test_a_mediated_panel_leaves_off_the_mediators_lab(self):
+        panel, checked = self.choose(["claude", "gpt", "gemini"])
+        self.assertEqual(panel, ["gpt", "gemini"])  # Claude Opus mediates, so Claude Sonnet does not review
+        self.assertNotIn("claude", checked)
+        panel, _ = self.choose(["claude:opus", "gpt", "argon"])
+        self.assertEqual(panel, ["gpt", "argon"])
+        self.assertEqual([x["model"] for x in ur.LEFT_OFF], ["claude:opus"])  # recorded for the review
+
+    def test_the_review_says_which_reviewers_were_left_off(self):
+        ur.LEFT_OFF.clear()
+        r = {"labels": {"claude": "Claude Sonnet"}, "left_off": [{"model": "claude", "mediator": "Claude Opus"}]}
+        self.assertEqual(ur.left_off_line(r), "Left off as a reviewer: Claude Sonnet. Claude Opus mediates, "
+                         "and a lab does not settle disputes over its own findings.")
+        self.assertEqual(ur.left_off_line({"labels": {}}), "")
+
+    def test_two_models_in_all_are_refused(self):
+        with self.assertRaises(SystemExit):
+            self.choose(["claude", "gpt"])  # Claude off, GPT alone, plus the mediator: two models
+        self.assertEqual(self.choose(["claude"])[0], ["claude"])  # one model reviews alone
+
+    def test_a_mediated_panel_skips_claude_as_a_stand_in(self):
+        panel, checked = self.choose(["gpt", "argon"], logged_out=("gpt",))
+        self.assertEqual(panel, ["argon", "grok"])
+        self.assertNotIn("claude", checked)
+
+    def test_a_stand_in_replaces_a_panelist_whose_cli_is_missing(self):
+        panel, _ = self.choose(["gpt"], missing=("gpt",))
+        self.assertEqual(panel, ["claude"])
+        panel, _ = self.choose(["argon", "gpt", "gemini"], missing=("gpt",))
+        self.assertEqual(panel, ["argon", "gemini", "grok"])
+
+    def run_agy(self, writes=None, web=False, read=False):
+        seen = {}
+
+        def fake(cmd, **kw):
+            seen.update(cmd=cmd, cwd=kw.get("cwd"))
+            if kw.get("cwd"):
+                seen["files"] = sorted(str(p.relative_to(kw["cwd"])) for p in Path(kw["cwd"]).rglob("*") if p.is_file())
+                seen["agent"] = (Path(kw["cwd"]) / ".agents/agents/unified-reviewer.md").read_text()
+                if writes:
+                    (Path(kw["cwd"]) / writes).write_text("x")
+            return SimpleNamespace(returncode=0, stdout="fine")
+        with mock.patch.object(ur.subprocess, "run", fake), mock.patch.object(ur.runtime, "AGY", "/bin/agy"), \
+                mock.patch.object(ur, "READ_FILES", read), \
+                mock.patch.dict(ur.PANELISTS, {"argon": ("agy", "gemini-4-argon-medium", "Argon")}):
+            return ur.call_once("argon", "the draft", self.tmp / "out.md", self.tmp, web), seen
+
+    @staticmethod
+    def agy_tools(seen):
+        agent = seen["agent"]
+        tools = re.findall(r"^  - (\S+)$", agent, re.M)
+        deny = json.loads(seen["cmd"][seen["cmd"].index("--settings") + 1])["permissions"]["deny"]
+        return tools, deny
+
+    def test_agy_runs_with_no_tools_in_its_own_empty_folder(self):
+        (text, reason), seen = self.run_agy()
+        self.assertEqual((text, reason), ("fine", None))
+        self.assertEqual(seen["files"], [".agents/agents/unified-reviewer.md"])
+        self.assertNotEqual(Path(seen["cwd"]), self.tmp)
+        self.assertFalse(Path(seen["cwd"]).exists())  # removed after the call
+        tools, deny = self.agy_tools(seen)
+        self.assertEqual(tools, ["ask_question"])
+        for rule in ("command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"):
+            self.assertIn(rule, deny)
+        self.assertEqual(seen["cmd"][seen["cmd"].index("--agent") + 1], "unified-reviewer")
+        self.assertNotIn("--dangerously-skip-permissions", seen["cmd"])
+        self.assertNotIn("--add-dir", seen["cmd"])
+
+    def test_agy_output_is_refused_when_it_wrote_a_file(self):
+        (text, reason), seen = self.run_agy(writes="probe.md")
+        self.assertIsNone(text)
+        self.assertIn("probe.md", reason)
+        self.assertFalse(Path(seen["cwd"]).exists())
+
+    def test_agy_searches_the_web_itself_for_a_web_call(self):
+        (text, _), seen = self.run_agy(web=True)
+        self.assertEqual((text, seen["cmd"][0]), ("fine", "/bin/agy"))
+        tools, deny = self.agy_tools(seen)
+        self.assertEqual(tools, ["ask_question", "search_web", "read_url_content"])
+        self.assertNotIn("read_url(*)", deny)
+        for rule in ("command(*)", "read_file(*)", "write_file(*)", "execute_url(*)", "mcp(*)"):
+            self.assertIn(rule, deny)
+
+    def test_agy_reads_files_itself_when_the_panel_reads_files(self):
+        (text, _), seen = self.run_agy(read=True)
+        self.assertEqual((text, seen["cmd"][0]), ("fine", "/bin/agy"))
+        tools, deny = self.agy_tools(seen)
+        self.assertEqual(tools, ["ask_question", "read_file"])
+        self.assertNotIn("read_file(*)", deny)
+        for rule in ("command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"):
+            self.assertIn(rule, deny)
+        self.assertNotIn("--add-dir", seen["cmd"])
+
+    def test_gemini_runs_on_agy_never_cursor(self):
+        self.assertEqual([ur.PANELISTS[m][0] for m in ("argon", "gemini")], ["agy", "agy"])
+        self.assertEqual(ur.FACTCHECK_PANELISTS["gemini"][0], "agy")
+        self.assertEqual(ur.PANELISTS["grok"][0], "cursor")
+        with mock.patch.object(ur, "cursor_models", lambda: {}), mock.patch.object(ur, "agy_models", lambda: {}), \
+                mock.patch.dict(ur.PANELISTS):
+            self.assertEqual(ur.PANELISTS[ur.panelist("cursor:gemini-3.8-flash-high")][0], "agy")
+            self.assertEqual(ur.PANELISTS[ur.panelist("agy:gemini-4-argon-high")][0], "agy")
+            self.assertEqual(ur.PANELISTS[ur.panelist("cursor:grok-4.7-high")][0], "cursor")
+
+    def test_panel_menu_lists_gemini_from_agy_only(self):
+        cursor = {"gemini-3.8-flash-low": "Gemini 3.8 Flash Low", "grok-4.7-high": "Grok 4.7 High"}
+        agy = {"gemini-4-argon-medium": "Gemini 4 Argon (Medium)"}
+        with mock.patch.object(ur, "cursor_models", lambda: cursor), mock.patch.object(ur, "agy_models", lambda: agy):
+            specs = [i["spec"] for lab in ur.model_menu() for m in lab["models"] for v in m["versions"] for i in v["items"]]
+        self.assertIn("agy:gemini-4-argon-medium", specs)
+        self.assertIn("cursor:grok-4.7-high", specs)
+        self.assertFalse([s for s in specs if s.startswith("cursor:gemini")])
+
+    def test_agy_models_reads_the_google_list(self):
+        out = "Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-pro-orchestrator\tOrchestrator\nbad line\n"
+        with mock.patch.object(ur.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out)), \
+                mock.patch.object(ur.runtime, "AGY", sys.executable), mock.patch.object(ur, "_AGY_MODELS", None):
+            self.assertEqual(ur.agy_models(), {"gemini-4-argon-medium": "Gemini 4 Argon (Medium)",
+                                               "gemini-pro-orchestrator": "Orchestrator"})
+
+    def test_agy_preflight(self):
+        for rc, out, kept in ((0, "gemini-4-argon-medium\tArgon", True), (1, "authentication required", False),
+                              (1, "network down", True)):
+            fake = lambda cmd, **kw: SimpleNamespace(returncode=rc, stdout=out, stderr="")
+            ur.FAILURES.clear()
+            with mock.patch.object(ur.subprocess, "run", fake), mock.patch.object(ur.runtime, "log", lambda *a: None), \
+                    mock.patch.object(ur.runtime, "AGY", sys.executable), \
+                    mock.patch.dict(ur.PANELISTS, {"argon": ("agy", "gemini-4-argon-medium", "Argon")}):
+                self.assertEqual(ur.preflight(["argon"]), ["argon"] if kept else [])
+
+    def test_agy_preflight_fails_without_agy(self):
+        for binary in (None, tempfile.gettempdir()):
+            ur.FAILURES.clear()
+            with mock.patch.object(ur.runtime, "AGY", binary), mock.patch.object(ur.runtime, "log", lambda *a: None), \
+                    mock.patch.dict(ur.PANELISTS, {"argon": ("agy", "gemini-4-argon-medium", "Argon")}):
+                self.assertEqual(ur.preflight(["argon"]), [])
+            self.assertIn("not installed", ur.FAILURES[0]["reason"])
+
+    def test_agy_preflight_needs_the_model_asked_for(self):
+        fake = lambda cmd, **kw: SimpleNamespace(
+            returncode=0, stderr="", stdout="Fetching available models...\ngemini-3.8-flash-low\tFlash\n"
+            "gemini-4-argon-medium-x\tOther\n")
+        ur.FAILURES.clear()
+        with mock.patch.object(ur.subprocess, "run", fake), mock.patch.object(ur.runtime, "log", lambda *a: None), \
+                mock.patch.object(ur.runtime, "AGY", sys.executable), \
+                mock.patch.dict(ur.PANELISTS, {"argon": ("agy", "gemini-4-argon-medium", "Argon"),
+                                               "gemini": ("agy", "gemini-3.8-flash-low", "Flash")}):
+            self.assertEqual(ur.preflight(["argon", "gemini"]), ["gemini"])
+            self.assertEqual([ur.PANELISTS[m][0] for m in ("argon", "gemini")], ["agy", "agy"])
+        self.assertIn("does not offer gemini-4-argon-medium", ur.FAILURES[0]["reason"])
+
+    def test_agy_preflight_tells_an_empty_list_from_output_it_cannot_read(self):
+        for out, err, kept in (("Fetching available models...\n", "", True), ("", "", True),
+                               ("Models: Argon, Flash\n", "", True),
+                               ("gemini-3.8-flash-low\tFlash\nArgon (Medium)\n", "", True),
+                               ("gemini-4-argon-medium\tArgon\nA new version is available\n", "", True),
+                               ("", "authentication required", False)):
+            fake = lambda cmd, **kw: SimpleNamespace(returncode=0, stderr=err, stdout=out)
+            ur.FAILURES.clear()
+            with mock.patch.object(ur.subprocess, "run", fake), mock.patch.object(ur.runtime, "log", lambda *a: None), \
+                    mock.patch.object(ur.runtime, "AGY", sys.executable), \
+                    mock.patch.dict(ur.PANELISTS, {"argon": ("agy", "gemini-4-argon-medium", "Argon")}):
+                self.assertEqual(ur.preflight(["argon"]), ["argon"] if kept else [])
+                self.assertEqual(ur.PANELISTS["argon"][0], "agy")
+
+    def test_no_panel_when_nothing_is_available(self):
+        with self.assertRaises(SystemExit):
+            self.choose(["gpt"], missing=("gpt", "claude", "grok"))
 
 
 class Rendering(unittest.TestCase):
@@ -453,7 +718,14 @@ class Rendering(unittest.TestCase):
         self.assertEqual((old, new), ("The method is only one possible solution enhancing potency.",
                                       "The method is only one possible solution for enhancing potency."))
         self.assertTrue(edits)
-        self.assertIsNone(ur.placed_diff(text, "Which source says so?", "The method")[0])  # a question has no diff
+        self.assertIsNone(ur.placed_diff(text, "Which source says so?", "The method")[0])  # a body with no diff
+
+    def test_a_question_with_a_revision_places_it(self):
+        text = "Intro.\n\nThe method is fast. Done.\n"
+        body = ("Fast compared with what? Readings: wall-clock or samples. I assumed wall-clock.\n\n"
+                "The method is fast 🟢 **in wall-clock time**.")
+        old, new, _ = ur.placed_diff(text, body, "The method is fast.")
+        self.assertEqual((old, new), ("The method is fast.", "The method is fast in wall-clock time."))
 
     def test_nitpicks_typos_and_checks_are_one_list(self):
         dn = ur.norm("===== draft.md =====\n" + self.doc.read_text())
@@ -540,7 +812,8 @@ class Opening(unittest.TestCase):
     def opened(self, bundle, which=True):
         cmds, out = [], []
         env = {"__CFBundleIdentifier": bundle} if bundle else {}
-        with mock.patch.dict(ur.os.environ, env, clear=True), \
+        with mock.patch.object(ur.sys, "platform", "darwin"), \
+             mock.patch.dict(ur.os.environ, env, clear=True), \
              mock.patch.object(ur, "OPEN_APP", ""), \
              mock.patch.object(ur.shutil, "which", lambda c: "/bin/" + c if which else None), \
              mock.patch.object(ur.subprocess, "run", lambda cmd, **k: cmds.append(cmd) or SimpleNamespace(returncode=0)), \
@@ -600,7 +873,7 @@ class Linux(unittest.TestCase):
 class ChildEnv(unittest.TestCase):
     def child_env(self, env):
         with mock.patch.dict(ur.os.environ, env, clear=True):
-            mod = SourceFileLoader("ur_env", str(REPO / "bin" / "unified-review")).load_module()
+            mod = SourceFileLoader("ur_env", str(REPO / "bin" / "unified_review_runtime.py")).load_module()
         return mod.CHILD_ENV
 
     def test_oauth_token_kept_only_outside_claude_code(self):
@@ -748,7 +1021,8 @@ class PdfExtras(unittest.TestCase):
 class Pipeline(unittest.TestCase):
     """A whole review with fake model calls."""
 
-    def run_review(self, panel, fails=(), draft_text="The sky is green today. Grass grows slowly.", reply=None):
+    def run_review(self, panel, fails=(), draft_text="The sky is green today. Grass grows slowly.", reply=None,
+                   missing=(), failed_before=()):
         prompts = {}
 
         def fake_call(m, prompt, out, workdir, web=False, stage=""):
@@ -771,9 +1045,13 @@ class Pipeline(unittest.TestCase):
             out.mkdir()
             draft = f"===== memo.md =====\n{draft_text}"
             ur.FAILURES.clear()
+            ur.LEFT_OFF.clear()
+            for m in failed_before:
+                ur.FAILURES.append({"stage": "preflight", "model": m, "reason": "not logged in"})
             with mock.patch.object(ur, "call", fake_call), mock.patch.object(ur, "RUNS_DIR", d), \
+                 mock.patch.object(ur, "available", lambda m: m not in missing), \
                  mock.patch.object(ur, "LAST_RUN", d / "last-run"), \
-                 mock.patch.object(ur, "open_file", lambda p: None), mock.patch.object(ur, "log", lambda *a: None):
+                 mock.patch.object(ur, "open_file", lambda p: None), mock.patch.object(ur.runtime, "log", lambda *a: None):
                 ur.foreground([f], draft, panel, "", "rules", out, d, False, [])
             return prompts, json.loads((out / "results.json").read_text()), (out / "unified.md").read_text()
 
@@ -801,6 +1079,110 @@ class Pipeline(unittest.TestCase):
         _, r, _ = self.run_review(["claude", "gpt", "gemini"], fails=(("vote", "gpt"),))
         self.assertEqual(sorted(r["reviewers_ok"]), ["claude", "gemini", "gpt"])
         self.assertEqual(sorted(r["voters"]), ["claude", "gemini", "grok"])
+
+    def test_fact_check_keeps_three_checkers_for_a_solo_review(self):
+        self.assertEqual(ur.factcheck_panel(["argon"]), ["claude", "gpt", "gemini"])
+        self.assertEqual(ur.factcheck_panel(["claude", "gpt"]), ["claude", "gpt"])
+
+    def test_solo_groups_are_marked_solo(self):
+        _, r, _ = self.run_review(["argon"])
+        self.assertTrue(all(g["solo"] for g in r["groups"]))
+        _, r, _ = self.run_review(["claude", "gpt", "gemini"])
+        self.assertFalse(any(g["solo"] for g in r["groups"]))
+
+    def test_edit_review_with_one_reviewer_skips_the_vote(self):
+        stages = []
+
+        def fake_call(m, prompt, out, workdir, web=False, stage=""):
+            stages.append(stage)
+            return ("=== FINDING\nseverity: Minor\ntitle: Sky color\n"
+                    "quote: The sky is green today.\n---\nThe sky is ~~green~~ 🟢 **blue** today.")
+
+        real = ur.threading.Thread
+
+        def Now(*a, **kw):  # run review_passage's daemon thread in place, others as usual
+            if kw.get("daemon"):
+                return types.SimpleNamespace(start=kw["target"])
+            return real(*a, **kw)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            f = d / "memo.md"
+            f.write_text("The sky is green today.\n")
+            run = d / "run"
+            run.mkdir()
+            (run / "results.json").write_text(json.dumps({"groups": [], "labels": {}}))
+            with mock.patch.object(ur, "call", fake_call), mock.patch.object(ur, "page_panel", lambda p: ["argon"]), \
+                 mock.patch.object(ur, "load_rules", lambda r: ("rules", "x")), mock.patch.object(ur, "RUNS_DIR", d), \
+                 mock.patch.object(ur.threading, "Thread", Now):
+                ur.review_passage(str(f), run, "The sky is green today.")
+            status = json.loads((run / "edit-review.json").read_text())
+            self.assertEqual(status["status"], "done", status)
+            self.assertEqual(status["added"], 1)
+            self.assertNotIn("edit vote", stages)
+
+    def test_edit_review_sends_the_plain_words_flags_for_the_passage(self):
+        prompts = []
+
+        def fake_call(m, prompt, out, workdir, web=False, stage=""):
+            prompts.append(prompt)
+            return ""
+
+        real = ur.threading.Thread
+
+        def Now(*a, **kw):
+            if kw.get("daemon"):
+                return types.SimpleNamespace(start=kw["target"])
+            return real(*a, **kw)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            f = d / "memo.md"
+            f.write_text("The photosynthesis rate rose.\n\nThe ornithology club met.\n")
+            run = d / "run"
+            run.mkdir()
+            (run / "results.json").write_text(json.dumps({"groups": [], "labels": {}}))
+            with mock.patch.object(ur, "call", fake_call), mock.patch.object(ur, "page_panel", lambda p: ["argon"]), \
+                 mock.patch.object(ur, "load_rules", lambda r: ("rules", "x")), mock.patch.object(ur, "RUNS_DIR", d), \
+                 mock.patch.object(ur.threading, "Thread", Now):
+                ur.review_passage(str(f), run, "The ornithology club met.")
+        self.assertIn("L3: ornithology", prompts[0])
+        self.assertNotIn("L1: photosynthesis", prompts[0])
+
+    def test_stand_ins_are_claude_then_grok(self):
+        self.assertEqual(ur.STANDINS, ["claude", "grok"])
+
+    def test_claude_then_grok_stand_in_for_a_failed_solo_reviewer(self):
+        _, r, md = self.run_review(["gpt"], fails=("gpt",))
+        self.assertEqual(r["reviewers_ok"], ["claude"])
+        self.assertIn("Failed: GPT-5.6 Luna", md)
+        _, r, _ = self.run_review(["gpt"], fails=("gpt", "claude"))
+        self.assertEqual(r["reviewers_ok"], ["grok"])
+
+    def test_a_missing_or_already_failed_stand_in_is_skipped(self):
+        prompts, r, _ = self.run_review(["gpt"], fails=("gpt",), missing=("claude",))
+        self.assertEqual(r["reviewers_ok"], ["grok"])
+        self.assertNotIn("claude", prompts["review"])
+        prompts, r, md = self.run_review(["gpt", "gemini", "grok"], fails=("gpt",), failed_before=("claude",))
+        self.assertNotIn("claude", prompts["review"])
+        self.assertEqual(r["labels"]["claude"], ur.label("claude"))
+        self.assertIn(f"Failed: {ur.label('claude')}", md)
+
+    def test_grok_not_claude_stands_in_for_a_failed_voter(self):
+        prompts, r, _ = self.run_review(["gpt", "gemini"], fails=(("vote", "gpt"),))
+        self.assertEqual(sorted(r["voters"]), ["gemini", "grok"])  # Claude mediates, so it does not vote
+        self.assertNotIn("claude", prompts.get("vote", {}))
+
+    def test_one_reviewer_skips_the_vote_and_keeps_its_findings(self):
+        prompts, r, md = self.run_review(["argon"])
+        self.assertNotIn("vote", prompts)
+        self.assertEqual(r["reviewers_ok"], ["argon"])
+        self.assertEqual(len([g for g in r["groups"] if not g["rejected"]]), 1)
+        self.assertIn("Reviewed by Gemini 4 Argon Medium alone, with no vote.", md)
+        self.assertNotIn("Warning", md)
+
+    def test_a_failed_solo_reviewer_still_warns(self):
+        _, r, md = self.run_review(["argon"], fails=("argon",))
+        self.assertEqual(r["reviewers_ok"], ["claude"])
+        self.assertIn("Failed: Gemini 4 Argon Medium", md)
 
     def test_no_stand_in_when_all_succeed(self):
         prompts, r, _ = self.run_review(["claude", "gpt", "gemini"])
@@ -897,6 +1279,13 @@ class MechanicalChecks(unittest.TestCase):
         self.assertIn("| a  | b |", fixed)  # tables are aligned on purpose
         self.assertIn("`x  y` in code. Indented", fixed)
         self.assertIn("at the end  \n", fixed)
+
+    def test_double_spaces_give_each_span_for_the_page_to_mark(self):
+        text = "One sentence.  Two words  apart.\n\nKeep `x  y` in code."
+        with mock.patch.object(ur, "BIB", Path("/nonexistent.bib")):
+            out = ur.checks(text, Path("/tmp/memo.md"))
+        self.assertEqual(out[0]["spans"], [[13, 15], [24, 26]])  # not the spaces inside code
+        self.assertEqual([text[a:b] for a, b in out[0]["spans"]], ["  ", "  "])
 
     def test_clean_draft_has_no_checks(self):
         self.assertEqual(self.run_checks("A plain paragraph with no numbering at all."), [])
@@ -1011,6 +1400,15 @@ class Decks(unittest.TestCase):
                 out = ur.checks("Play at [@Floyd](https://lichess.org/@/Floyd).", Path(d) / "x.md")
         self.assertEqual(out, [])
 
+    def test_bib_key_reads_doi_from_bib(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "refs.bib").write_text("@article{Strick09,\n  doi = {10.1146/annurev.neuro.31.060407.125606},\n}\n")
+            with mock.patch.object(ur, "BIB", Path(d) / "refs.bib"):
+                self.assertEqual(ur.bib_key("10.1146/ANNUREV.NEURO.31.060407.125606"), ("Strick09", None))
+                key, err = ur.bib_key("10.1038/nature12345")
+        self.assertIsNone(key)
+        self.assertIn("Add it in Paperpile", err)
+
 
 class Placement(unittest.TestCase):
     TEXT = ("| A | Does not learn; task examples follow. |\n| B | Measures robustness; texture is not friction. |\n\n"
@@ -1038,6 +1436,7 @@ class Placement(unittest.TestCase):
 class Summary(unittest.TestCase):
     def test_written_once_in_background_then_kept(self):
         run = Path(tempfile.mkdtemp())
+        (run / "results.json").write_text(json.dumps({"files": [], "reviewers_ok": ["claude"]}))
         (run / "unified.md").write_text("## Major\n\n### 1. F1 is never defined\n")
         calls = []
         def call(name, prompt, out, workdir, stage=""):
@@ -1059,7 +1458,7 @@ class Summary(unittest.TestCase):
         run = Path(tempfile.mkdtemp())
         draft = run / "memo.md"
         draft.write_text("Sparse coding predicts V1 receptive fields.\n")
-        (run / "results.json").write_text(json.dumps({"files": [str(draft)]}))
+        (run / "results.json").write_text(json.dumps({"files": [str(draft)], "reviewers_ok": ["claude"]}))
         (run / "unified.md").write_text("## Major\n\n### 1. F1 is never defined\n")
         calls = []
         def call(name, prompt, out, workdir, stage=""):
@@ -1077,10 +1476,45 @@ class Summary(unittest.TestCase):
         self.assertIn("<draft>\nSparse coding predicts V1 receptive fields.", calls[0])
         shutil.rmtree(run)
 
+    def test_no_recorded_reviewer_fails_without_a_call(self):
+        run = Path(tempfile.mkdtemp())
+        (run / "unified.md").write_text("## Major\n\n### 1. F1 is never defined\n")
+        calls = []
+        def call(name, prompt, out, workdir, stage=""):
+            calls.append(name)
+            return "{}"
+        with mock.patch.object(ur, "call", call), mock.patch.object(ur, "load_rules", lambda p: ("rules", "")):
+            self.assertEqual(ur.summary_state(run), {"status": "pending"})
+            for _ in range(100):
+                if (run / "summary.failed").exists():
+                    break
+                time.sleep(0.01)
+            st = ur.summary_state(run)
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("no reviewer", st["reason"])
+        self.assertEqual(calls, [])
+        shutil.rmtree(run)
+
+    def test_summary_uses_the_runs_reviewer(self):
+        run = Path(tempfile.mkdtemp())
+        (run / "results.json").write_text(json.dumps({"reviewers_ok": ["argon"]}))
+        self.assertEqual(ur.run_model(run), ur.panelist("argon"))
+        shutil.rmtree(run)
+
     def test_one_sentence(self):
         self.assertEqual(ur.one_sentence("A holds. B holds."), "A holds.")
+        # A label naming the kind of inference is dropped. Other parentheses stay.
+        self.assertEqual(ur.one_sentence("X yields Y (a proposal's aim and hypothesis)."), "X yields Y.")
+        self.assertEqual(ur.one_sentence("X is linked to Y (an association)"), "X is linked to Y")
+        self.assertEqual(ur.one_sentence("X lowers ECE (from 9.1% to 2.3%)."), "X lowers ECE (from 9.1% to 2.3%).")
         self.assertEqual(ur.one_sentence("  A  holds  "), "A holds")
         self.assertEqual(ur.one_sentence(None), "")
+
+    def test_old_summary_loses_its_label_when_read(self):
+        run = Path(tempfile.mkdtemp())
+        (run / "summary.json").write_text(json.dumps({"claim": "X yields Y (a proposal's aim).", "themes": []}))
+        self.assertEqual(ur.summary_state(run)["claim"], "X yields Y.")
+        shutil.rmtree(run)
 
 
 class NotAssessed(unittest.TestCase):
@@ -1093,7 +1527,10 @@ class NotAssessed(unittest.TestCase):
             # Prose with no numbers, code, or data: nothing to reproduce.
             self.assertEqual(ur.not_assessed({"files": [str(prose)], "verify": False}),
                              "Not assessed by the panel: whether cited sources say what the draft says they do "
-                             "(`--verify` checks them).")
+                             "(check them with Also fact-check claims in the review page's Re-review ▾ menu, or `--verify`).")
+            self.assertEqual(ur.not_assessed({"files": [str(prose)], "verify": False}, page=True),
+                             "Not assessed by the panel: whether cited sources say what the draft says they do "
+                             "(check them with Re-review ▾ › Also fact-check claims).")
             self.assertEqual(ur.not_assessed({"files": [str(prose)], "verify": True}), "")
             self.assertEqual(ur.not_assessed({"files": [str(nums)], "verify": True}),
                              "Not assessed by the panel: whether reported numbers reproduce from the data or code.")
@@ -1103,17 +1540,28 @@ class NotAssessed(unittest.TestCase):
                           ur.not_assessed({"files": [str(nums), str(fig)], "verify": False}))
 
 
+class PaperRules(unittest.TestCase):
+    def test_paper_skill_reaches_the_panel_with_its_scope(self):
+        rules = ur.with_figure_rules("base rules")
+        self.assertTrue(rules.startswith("base rules"))
+        self.assertIn("# Papers and proposals", rules)
+        self.assertIn("**Abstract.**", rules)
+        self.assertLess(rules.index(ur.PAPER_RULES), rules.index("# Papers and proposals"))
+        # The scope note covers only the paper rules, so it follows the general skills.
+        self.assertLess(rules.index("# Documents"), rules.index(ur.PAPER_RULES))
+
+
 class ClaimRules(unittest.TestCase):
     def test_claim_map_and_finding_rule_reach_the_panel(self):
         rules = ur.reviewer_rules()
         self.assertIn("identify up to three central claims", rules)
-        self.assertIn("smallest adequate remedy", rules)
+        self.assertIn("one sentence of at most 25 words", rules)
         self.assertIn("Keep Nitpicks terse", rules)
         # The prompt carries the rule itself, so custom --rules cannot drop it.
         prompt = ur.review_prompt("draft", "", "custom rules only")
         self.assertIn("up to three central claims", prompt)
-        self.assertIn("smallest adequate remedy", prompt)
-        self.assertIn("state the decision the\ndefect could mislead", prompt)
+        self.assertIn("problem: <one sentence, at most 25 words", prompt)
+        self.assertIn("narrows the claim to\nwhat the evidence supports", prompt)
 
 
 class SinceLast(unittest.TestCase):
@@ -1193,7 +1641,7 @@ class Iterating(unittest.TestCase):
         if not shutil.which("git"):
             self.skipTest("needs git")
         with tempfile.TemporaryDirectory() as d, mock.patch.object(ur, "RUNS_DIR", Path(d) / "runs"), \
-             mock.patch.object(ur, "log", lambda *a: None):
+             mock.patch.object(ur.runtime, "log", lambda *a: None):
             repo = Path(d) / "repo"
             (repo / "docs").mkdir(parents=True)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -1213,6 +1661,70 @@ class AuthErrors(unittest.TestCase):
         self.assertIsNone(ur.AUTH_ERROR.search("Records stay local unless authorized. Users log in to the app."))
         for msg in ["Error: not logged in", "401 Unauthorized", "Please log in with codex login", "Invalid API key"]:
             self.assertIsNotNone(ur.AUTH_ERROR.search(msg), msg)
+
+
+class Iterate(unittest.TestCase):
+    def f(self, **kw):
+        base = {"status": None, "form": "edit", "where": "draft", "tag": "Unanimous", "applicable": True,
+                "slot": False, "severity": "Nitpick"}
+        return {**base, **kw}
+
+    def test_independent_raisers_count_as_agreement(self):
+        g = {"votes": {}, "raised_by": ["claude", "gpt", "gemini"], "self_voter": "claude"}
+        self.assertEqual(ur.vote_tag(g), "Unanimous")  # all three raised it, so none voted on it
+        g = {"votes": {"gpt": {"vote": "disagree"}}, "raised_by": ["claude", "gemini"], "self_voter": "gemini"}
+        self.assertEqual(ur.vote_tag(g), "No majority")
+        g = {"votes": {"gpt": {"vote": "agree"}}, "raised_by": ["claude"], "self_voter": "claude"}
+        self.assertEqual(ur.vote_tag(g), "Unanimous")
+
+    def test_a_solo_finding_is_tagged_solo(self):
+        g = {"votes": {}, "raised_by": ["argon"], "self_voter": "argon", "solo": True}
+        self.assertEqual(ur.vote_tag(g), "Solo")
+
+    def test_solo_major_and_minor_findings_auto_apply(self):
+        self.assertTrue(ur.auto_applies(self.f(tag="Solo", severity="Minor")))
+        self.assertFalse(ur.auto_applies(self.f(tag="Solo")))  # a nitpick needs every voter of a panel
+
+    def test_auto_applies(self):
+        self.assertTrue(ur.auto_applies(self.f()))
+        self.assertTrue(ur.auto_applies(self.f(tag="Majority", severity="Minor")))
+        self.assertFalse(ur.auto_applies(self.f(tag="Majority")))  # a nitpick needs every voter
+        for kw in ({"tag": "Contested", "severity": "Major"}, {"where": "overview"}, {"form": "question"},
+                   {"slot": True}, {"applicable": False}, {"status": "declined"}, {"tag": "No majority", "severity": "Major"}):
+            self.assertFalse(ur.auto_applies(self.f(**kw)), kw)
+
+    def test_loop_applies_agreed_findings_and_stops_when_nothing_applies(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ur, "RUNS_DIR", Path(d) / "runs"):
+            doc = Path(d).resolve() / "memo.md"
+            doc.write_text("# Memo\n\nThe sky is green today.\n\nWater is dry.\n")
+            g = lambda t, q, body, votes, contested=False: {
+                "rep": {"title": t, "quote": q, "body": body}, "severity": "Major", "where": "draft", "pos": 0,
+                "rejected": False, "contested": contested, "raised_by": ["claude"], "frac": 1.0,
+                "votes": {m: {"vote": v} for m, v in votes.items()}}
+            rounds = [[g("Sky", "The sky is green today.", "Wrong.\n\nThe sky ~~is green~~ 🟢 **is blue** today.",
+                         {"gpt": "agree", "gemini": "agree"}),
+                       g("Water", "Water is dry.", "Wrong.\n\nWater is ~~dry~~ 🟢 **wet**.",
+                         {"gpt": "agree", "gemini": "disagree"}, contested=True)], []]
+            def review(path, panel):
+                i = len(list((Path(d) / "runs").glob("r*")))
+                run = Path(d) / "runs" / f"r{i}"
+                run.mkdir(parents=True)
+                (run / "results.json").write_text(json.dumps({
+                    "files": [str(path)], "labels": {}, "reviewers_ok": ["claude"], "voters": ["gpt", "gemini"],
+                    "verify": False, "failures": [], "headings": [], "groups": rounds[i]}))
+                time.sleep(0.01)  # runs are ordered by when their results were written
+                return True
+            with contextlib.redirect_stderr(io.StringIO()):
+                done = ur.iterate(doc, 3, ["claude"], review=review)
+            self.assertEqual([r["applied"] for r in done], [[[1, "Sky"]], []])
+            self.assertEqual(done[0]["skipped"], 1)
+            self.assertEqual(done[0]["attention"], [[2, "Water"]])
+            self.assertIn("The sky is blue today.", doc.read_text())
+            self.assertIn("Water is dry.", doc.read_text())
+            decided = {x["title"]: (x["decision"], x["note"]) for x in ur.load_decisions()[str(doc)]}
+            self.assertEqual(decided, {"Sky": ("applied", "auto-loop"), "Water": ("ignore", "auto-loop: skipped")})
+            self.assertTrue((doc.parent / "memo-v1.md").exists())
+            self.assertTrue((doc.parent / "memo-v1-to-v2.md").exists())
 
 
 class ReviewPage(unittest.TestCase):
@@ -1297,6 +1809,68 @@ class ReviewPage(unittest.TestCase):
             self.assertEqual(page.handle("POST", "/api/decline", {"n": 2, "note": "fine"})[0], 200)
             st = json.loads(page.handle("GET", "/api/state", {})[2])
             self.assertEqual([f["status"] for f in st["findings"]], ["accepted", "declined"])
+
+    def test_rereview_options_start_over_and_fact_check(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ur, "RUNS_DIR", Path(d) / "runs"):
+            doc = Path(d).resolve() / "memo.md"
+            doc.write_text("# Memo\n\nThe sky is green today.\n")
+            run = Path(d) / "runs" / "r1"
+            run.mkdir(parents=True)
+            (run / "results.json").write_text(json.dumps({
+                "files": [str(doc)], "labels": {}, "reviewers_ok": [], "voters": [], "verify": False,
+                "failures": [], "headings": [], "groups": []}))
+            # The page asking to start over is the file's own server: it must not stop itself.
+            (Path(d) / "runs" / "pages.json").write_text(json.dumps({str(doc): {"port": 1, "pid": os.getpid()}}))
+            started = []
+            class Job:
+                def __init__(self, cmd, **kw): started.append(cmd)
+                def poll(self): return None
+            page = ur.PageServer(doc)
+            kills = []
+            with mock.patch.object(ur.subprocess, "Popen", Job), mock.patch.object(ur.runtime, "log", lambda *a: None), \
+                    mock.patch.object(ur.os, "kill", lambda pid, sig: kills.append(pid)):
+                code, _, out = page.handle("POST", "/api/update", {"fresh": True, "verify": True})
+            self.assertEqual(kills, [])
+            self.assertEqual(code, 200)
+            self.assertIn("--verify", started[0])
+            self.assertEqual(ur.runs_for(doc), [])  # set aside, not deleted
+            self.assertTrue(list((Path(d) / "runs" / "forgotten").glob("*/runs/r1/results.json")))
+            st = json.loads(page.handle("GET", "/api/state", {})[2])
+            self.assertEqual((st["starting_over"], st["job"]["running"]), (True, True))
+            # A plain Re-review keeps the history and adds no fact-check.
+            page.job = None
+            run.parent.joinpath("r2").mkdir()
+            (run.parent / "r2" / "results.json").write_text((Path(d) / "runs" / "forgotten").glob("*/runs/r1/results.json").__next__().read_text())
+            with mock.patch.object(ur.subprocess, "Popen", Job):
+                page.handle("POST", "/api/update", {})
+            self.assertNotIn("--verify", started[1])
+            self.assertEqual(len(ur.runs_for(doc)), 1)
+
+    def test_each_page_logs_its_own_rereview_and_reports_its_progress(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ur, "RUNS_DIR", Path(d) / "runs"):
+            docs = [Path(d).resolve() / "a.md", Path(d).resolve() / "b.md"]
+            class Job:
+                def __init__(self, cmd, stdout=None, **kw): self.out = stdout
+                def poll(self): return None
+            pages = []
+            for doc in docs:
+                doc.write_text("# Memo\n\nText.\n")
+                page = ur.PageServer(doc)
+                with mock.patch.object(ur.subprocess, "Popen", Job), mock.patch.object(ur, "runs_for", lambda p: []):
+                    page.handle("POST", "/api/update", {})
+                pages.append(page)
+            self.assertNotEqual(pages[0].job_log, pages[1].job_log)  # two pages never share a log
+            pages[0].job.out.write("1/3 review (no web): claude, gpt\n  gpt: review done, 12 findings (31 s)\n")
+            pages[0].job.out.flush()
+            st = pages[0].job_state()
+            self.assertEqual((st["running"], st["kind"]), (True, "review"))
+            self.assertEqual([(s["label"], s["state"]) for s in st["stages"]], [("Review", "running")])
+            self.assertEqual({m["name"]: m["state"] for m in st["stages"][0]["models"]}, {"claude": "running", "gpt": "done"})
+            self.assertIn("  gpt: review done, 12 findings (31 s)", st["log"])
+            self.assertGreaterEqual(st["elapsed"], 0)
+            self.assertEqual(pages[1].job_state()["stages"], [])  # the other page's log is untouched
+            for p in pages:
+                p.job.out.close()
 
     def test_parse_answer(self):
         cur = "Intro. We test the links first, which leave one link open. End."
@@ -1456,11 +2030,49 @@ class ReviewPage(unittest.TestCase):
                  mock.patch.object(ur, "load_rules", lambda p: ("rules", "")):
                 ur.comment_panel(draft, run, "Is this right?", False, "The sky is green.")
                 for _ in range(200):
-                    if ur.load_comments(run)[0]["answers"]["claude"]["status"] != "pending":
+                    if ur.load_comments(run)[0]["overall"]["status"] != "pending":
                         break
                     time.sleep(0.01)
             self.assertIn("<passage>\nThe sky is green.\n</passage>", prompts[0])
             self.assertEqual(ur.load_comments(run)[0]["passage"], "The sky is green.")
+
+    def test_a_comment_gets_one_overall_recommendation_after_every_answer(self):
+        prompts = []
+
+        def call(m, prompt, *a, **k):
+            prompts.append(prompt)
+            if "one overall recommendation" in prompt:
+                return "Accept GPT's edit.\n"
+            if m == "gemini":
+                return None
+            return "Green is wrong.\nCHANGES:\nThe sky is ~~green~~ 🟢 **blue**." if m == "gpt" else "Fine.\nCHANGES: none"
+
+        def wait(run):
+            for _ in range(300):
+                c = ur.load_comments(run)[-1]
+                if c["overall"]["status"] != "pending":
+                    return c
+                time.sleep(0.01)
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d) / "run"
+            run.mkdir()
+            draft = Path(d) / "m.md"
+            draft.write_text("The sky is green.\n")
+            with mock.patch.object(ur, "call", call), mock.patch.object(ur, "page_panel", lambda p: ["claude", "gpt", "gemini"]), \
+                 mock.patch.object(ur, "load_rules", lambda p: ("rules", "")), \
+                 mock.patch.object(ur, "failure_reason", lambda run, stem: "no reply"):
+                ur.comment_panel(draft, run, "Is this right?", False)
+                c = wait(run)
+                self.assertEqual(c["overall"], {"status": "done", "text": "Accept GPT's edit."})
+                rec = prompts[-1]
+                self.assertIn("one overall recommendation", rec)
+                self.assertIn("Green is wrong.", rec)
+                self.assertIn("Proposed edit: 'The sky is green.' -> 'The sky is blue.'", rec)
+                self.assertNotIn("<answer reviewer=\"Gemini\"", rec)  # a failed answer is left out
+                # No answer at all: no recommendation, and nothing left pending.
+                with mock.patch.object(ur, "call", lambda *a, **k: None):
+                    ur.comment_panel(draft, run, "And this?", False)
+                    self.assertEqual(wait(run)["overall"], {"status": "none"})
 
     def test_a_review_of_an_edit_appends_its_findings_after_the_rest(self):
         review = ("=== FINDING\nseverity: Minor\nkind: logic\ntitle: Claim lacks support\n"
@@ -1747,20 +2359,25 @@ class ReviewPage(unittest.TestCase):
             for f in files:
                 f.write_text("# x\n")
             env = {**os.environ, "UNIFIED_REVIEW_RUNS": str(runs)}
+            logs = [open(Path(d) / f"serve{k}.err", "w") for k in range(len(files))]
             procs = [subprocess.Popen([sys.executable, str(REPO / "bin" / "unified-review"), "--serve", str(f)], env=env,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for f in files]
+                                      stdout=subprocess.DEVNULL, stderr=log) for f, log in zip(files, logs)]
             try:
-                for _ in range(50):
+                for _ in range(300):  # cold starts on CI runners can take several seconds
                     pages = json.loads((runs / "pages.json").read_text()) if (runs / "pages.json").exists() else {}
                     if len(pages) == len(files):
                         break
                     time.sleep(0.1)
-                self.assertEqual(sorted(pages), sorted(str(f.resolve()) for f in files))
+                errs = "\n".join(f"server {k} (exit {p.poll()}): {(Path(d) / f'serve{k}.err').read_text()[-1500:]}"
+                                  for k, p in enumerate(procs))
+                self.assertEqual(sorted(pages), sorted(str(f.resolve()) for f in files), errs)
                 self.assertEqual(sorted(v["pid"] for v in pages.values()), sorted(p.pid for p in procs))
             finally:
                 for p in procs:
                     p.terminate()
                     p.wait()
+                for log in logs:
+                    log.close()
 
     def test_draft_downloads_in_the_format_it_came_in(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(ur, "RUNS_DIR", Path(d) / "runs"):
@@ -1798,6 +2415,1426 @@ class ReviewPage(unittest.TestCase):
             self.assertEqual([m["state"] for m in st[1]["models"]], ["done", "done", "failed"])
             self.assertEqual([m["state"] for m in st[2]["models"]], ["done", "done"])  # finished, though not logged
             self.assertEqual(st[1]["secs"], 200)  # the slowest model's time
+            two = ["1/4 review (no web): gpt, argon", "2/4 vote on 9 findings: gpt, argon",
+                   "3/4 mediate 2 findings: Claude Opus", "4/4 render: 9 findings in 8 groups, 1 rejected by vote"]
+            st = ur.job_progress("k", two, False)
+            self.assertEqual([s["label"] for s in st], ["Review", "Vote on each other's findings", "Break ties", "Merge"])
+            self.assertEqual([m["name"] for m in st[2]["models"]], ["Claude Opus"])
+
+# ---------------------------------------------------------------- two-lab panel and notes file
+
+DRAFT2 = "# Intro\n\nThe sky is green today.\n\nGrass grows slowly.\n\nWater is dry.\n"
+
+
+def two_lab_review(d, replies, votes, mediation=None, draft_text=DRAFT2, fails=(), panel=("gpt", "argon"), missing=(), rank=""):
+    """Run foreground with two reviewers and a scripted mediator. replies: {model: review text}.
+    votes: {model: {title: "problem | fix"}}. mediation: {title: block lines} or None.
+    Returns (run folder, prompts)."""
+    prompts = {}
+
+    def fake_call(m, prompt, out, workdir, web=False, stage=""):
+        prompts.setdefault(stage, {})[m] = prompt
+        if m in fails or (stage, m) in fails:
+            ur.fail(stage, m, "fake failure")
+            return None
+        if stage == "review":
+            return replies[m]
+        if stage == "vote":
+            listed, _, own = prompt.partition("<your_own_findings>")
+            rows = re.findall(r"^\[([A-H]\d+)\] \([^)]*\) (.+)$", listed, re.M)
+            mine = dict((t, i) for i, t in re.findall(r"^\[([A-H]\d+)\] (.+)$", own.split("</your_own_findings>")[0], re.M))
+            # Like a careful voter, name its own finding with the same title as the same point.
+            return "\n".join(f"{i} | {votes[m].get(t, 'agree | agree')} | Minor | logic | same:{mine.get(t, 'none')} | why not"
+                             for i, t in rows)
+        if stage == "mediate":
+            items = re.findall(r"^\[(M\d+)\] [^(]*\(\w+\) (.+)$", prompt, re.M)
+            default = "ruling: uphold\nfix: a\nreason: fine\nproblem: same"
+            # mediation may be a function of (model, title) that returns None to skip an item.
+            pick = mediation if callable(mediation) else lambda m, t: (mediation or {}).get(t, default)
+            return "\n\n".join(f"=== {i}\n" + b for i, t in items if (b := pick(m, t)) is not None)
+        if stage == "rank":
+            return rank
+        return ""
+    f = d / "memo.md"
+    if not f.exists():
+        f.write_text(draft_text)
+    # Unique run names: decisions are looked up by run name across every test's folders.
+    out = d / f"run-{d.name}-{len(list(d.glob('run*')))}"
+    out.mkdir()
+    ur.FAILURES.clear()
+    ur.LEFT_OFF.clear()
+    with mock.patch.object(ur, "call", fake_call), mock.patch.object(ur, "available", lambda m: m not in missing), \
+         mock.patch.object(ur, "LAST_RUN", d / "last-run"), mock.patch.object(ur.runtime, "log", lambda *a: None):
+        ur.foreground([f], f"===== memo.md =====\n{f.read_text()}", list(panel), "", "rules", out, d, False, [])
+    return out, prompts
+
+
+def finding_text(title, quote, problem, fix, severity="Minor", work=None):
+    return (f"=== FINDING\nseverity: {severity}\nkind: logic\nform: edit\n" + (f"work: {work}\n" if work else "")
+            + f"title: {title}\nquote: {quote}\n---\n"
+            f"problem: {problem}\n{fix}\n")
+
+
+SKY = lambda fix="The sky is ~~green~~ 🟢 **blue** today.", who="": finding_text(
+    "Sky color is wrong" + who, "The sky is green today.", "The sky is blue, so the claim fails.", fix)
+WATER = finding_text("Water is not dry", "Water is dry.", "Water is wet.", "Water is ~~dry~~ 🟢 **wet**.")
+GRASS = finding_text("Grass speed unsupported", "Grass grows slowly.", "No rate or baseline is given.",
+                     "Grass grows ~~slowly~~ 🟢 **1 cm a week**.")
+
+
+class ProblemAndFix(unittest.TestCase):
+    def test_problem_line_splits_from_the_fix(self):
+        f = ur.parse_findings(SKY())[0]
+        self.assertEqual(f["problem"], "The sky is blue, so the claim fails.")
+        self.assertEqual(f["fix"], "The sky is ~~green~~ 🟢 **blue** today.")
+        self.assertEqual(ur.diff_parts(f["body"]), ("The sky is green today.", "The sky is blue today."))
+
+    def test_older_replies_split_at_the_first_paragraph(self):
+        self.assertEqual(ur.split_problem("Wrong date.\n\n~~1066~~ 🟢 **753 BC**"), ("Wrong date.", "~~1066~~ 🟢 **753 BC**"))
+        self.assertEqual(ur.split_problem("problem: Runs\nonto two lines.\n\nfix: ~~a~~ 🟢 **b**"),
+                         ("Runs onto two lines.", "~~a~~ 🟢 **b**"))
+
+    def test_votes_carry_a_fix_vote_and_old_lines_still_parse(self):
+        v = ur.parse_votes("A1 | agree | disagree | Major | logic | same:none | Fix misses it.\n"
+                           "B1 | partial | Minor | same:none | Old format.")
+        self.assertEqual((v["A1"]["vote"], v["A1"]["fix"]), ("agree", "disagree"))
+        self.assertEqual((v["B1"]["vote"], v["B1"]["fix"]), ("partial", ""))
+
+    def test_vote_prompt_asks_for_problem_and_fix_separately(self):
+        self.assertIn("Judge the problem and the fix separately", ur.VOTE)
+        self.assertIn("<problem> | <fix>", ur.VOTE)
+
+
+class TwoLab(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def groups(self, out):
+        r = json.loads((out / "results.json").read_text())
+        return r, {g["rep"]["title"]: g for g in r["groups"]}
+
+    def test_default_is_three_models_two_reviewers_and_a_claude_mediator(self):
+        self.assertEqual(ur.DEFAULT_PANEL, ["gpt", "argon"])
+        self.assertTrue(ur.MEDIATOR.startswith("claude:"))
+
+    def test_agreed_problem_goes_in_the_main_review_and_needs_no_mediator(self):
+        out, prompts = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS},
+                                      {"gpt": {}, "argon": {}})
+        r, g = self.groups(out)
+        self.assertFalse(any(x["disputed"] for x in g.values()))
+        self.assertNotIn("mediate", prompts)
+        self.assertNotIn("Disputed", (out / "unified.md").read_text())
+
+    def test_partial_or_disagree_on_the_problem_is_disputed_and_the_mediator_rules(self):
+        out, prompts = two_lab_review(
+            self.d, {"gpt": SKY() + GRASS, "argon": WATER},
+            {"argon": {"Sky color is wrong": "partial | agree", "Grass speed unsupported": "disagree | agree"}, "gpt": {}},
+            {"Sky color is wrong": "ruling: uphold\nseverity: Major\nfix: a\nreason: The claim is false.\nproblem: same",
+             "Grass speed unsupported": "ruling: drop\nseverity: Minor\nfix: a\nreason: Slowly is fine here.\nproblem: same"})
+        r, g = self.groups(out)
+        self.assertTrue(g["Sky color is wrong"]["disputed"])
+        self.assertEqual(g["Sky color is wrong"]["severity"], "Major")
+        self.assertTrue(g["Grass speed unsupported"]["rejected"])
+        self.assertFalse(g["Water is not dry"]["disputed"])
+        md = (out / "unified.md").read_text()
+        # The main review first, then Disputed, numbered straight through, then what the mediator dropped.
+        self.assertLess(md.index("Water is not dry"), md.index("## Disputed: Major"))
+        self.assertIn("### 2. Sky color is wrong", md)
+        self.assertIn("upholds it: The claim is false.", md)
+        self.assertIn("## Dropped by", md)
+        self.assertIn("Grass speed unsupported: Slowly is fine here.", md)
+        self.assertEqual(r["mediator"], ur.MEDIATOR)
+        self.assertIn("DISPUTED", prompts["mediate"][ur.MEDIATOR])
+        self.assertNotIn("gpt", prompts["mediate"][ur.MEDIATOR].split("<items>")[1].lower())  # reviewers anonymized
+
+    def test_both_raised_but_fixes_differ_the_mediator_keeps_one(self):
+        out, prompts = two_lab_review(
+            self.d, {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **gray** today.")},
+            {"gpt": {}, "argon": {}},
+            {"Sky color is wrong": "ruling: uphold\nfix: b,a\nreason: Gray fits the storm.\nproblem: same"})
+        r, g = self.groups(out)
+        sky = g["Sky color is wrong"]
+        self.assertFalse(sky["disputed"])
+        self.assertEqual(sky["fix_issue"], "differ")
+        self.assertEqual([a["label"] for a in sky["alts"]], ["b"])  # one fix, even when the reply names two
+        self.assertIn("the one fix to keep", prompts["mediate"][ur.MEDIATOR])
+        was_b = re.search(r"^Fix b \(from [^)]*\):\n(.+)$", prompts["mediate"][ur.MEDIATOR], re.M).group(1)
+        self.assertEqual(sky["alts"][0]["fix"], was_b)
+        self.assertIn(was_b, sky["rep"]["body"])  # the pick is the one the page applies
+        md = (out / "unified.md").read_text()
+        self.assertNotIn("**Fix a**", md)
+        self.assertIn("Gray fits the storm.", md)
+        with mock.patch.object(ur, "summary_state", lambda run: None):  # no background summary call
+            st = ur.page_state(self.d / "memo.md", out)["findings"][0]
+        self.assertEqual(len(st["alts"]), 1)
+
+    def test_the_fix_the_mediator_passes_over_goes_under_disputed(self):
+        out, prompts = two_lab_review(
+            self.d, {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **gray** today.")},
+            {"gpt": {}, "argon": {}},
+            {"Sky color is wrong": "ruling: uphold\nfix: b\nreason: Gray fits the storm.\nproblem: same"})
+        r, g = self.groups(out)
+        kept = g["Sky color is wrong"]["alts"][0]["fix"]
+        other = next(v for k, v in g.items() if k.startswith("Other fix from ") and k.endswith(": Sky color is wrong"))
+        self.assertTrue(other["disputed"])
+        self.assertNotEqual(other["alts"][0]["fix"], kept)
+        self.assertIn(other["alts"][0]["fix"], other["rep"]["body"])  # the page applies the other fix
+        md = (out / "unified.md").read_text()
+        main, _, disputed = md.partition("## Disputed")
+        self.assertIn(kept, main)
+        self.assertNotIn(other["alts"][0]["fix"], main)
+        self.assertIn(other["rep"]["title"], disputed)
+        self.assertIn("Another fix for “Sky color is wrong”. Claude Opus kept the other fix: Gray fits the storm.", disputed)
+        with mock.patch.object(ur, "summary_state", lambda run: None):  # no background summary call
+            st = {f["title"]: f for f in ur.page_state(self.d / "memo.md", out)["findings"]}
+        self.assertEqual(st[other["rep"]["title"]]["tag"], "Disputed")  # iterate skips it
+        with mock.patch.object(ur.runtime, "log", lambda *a: None):
+            notes = ur.write_notes(self.d / "memo.md", out).read_text()
+        self.assertIn(f"### X1. {other['rep']['title']}", notes)
+
+    def test_each_passed_over_fix_gets_its_own_title(self):
+        out, _ = two_lab_review(
+            self.d, {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **gray** today."),
+                     "grok": SKY("The sky is ~~green~~ 🟢 **white** today.")},
+            {"gpt": {}, "argon": {}, "grok": {}},
+            {"Sky color is wrong": "ruling: uphold\nfix: a\nreason: Blue is right.\nproblem: same"},
+            panel=("gpt", "argon", "grok"))
+        others = [k for k in self.groups(out)[1] if k.startswith("Other fix")]
+        self.assertEqual(len(others), 2)
+        self.assertEqual(len(set(others)), 2)  # a decision on one does not settle the other
+
+    def test_two_settings_of_one_model_get_distinct_other_fix_titles(self):
+        g = {"rep": {"title": "T", "quote": "q", "body": "p", "problem": "p"}, "others": [
+            {"by": "cursor:foo", "fix": "~~a~~ 🟢 **b**"}, {"by": "cursor:foo@low", "fix": "~~a~~ 🟢 **c**"}]}
+        with mock.patch.dict(ur.PANELISTS, {"cursor:foo": ("cursor", "foo", "Foo"), "cursor:foo@low": ("cursor", "foo", "Foo")}):
+            titles = [x["rep"]["title"] for x in ur.other_fix_groups([g], {})]
+        self.assertEqual(titles, ["Other fix from cursor:foo: T", "Other fix from cursor:foo@low: T"])
+
+    def test_declining_an_other_fix_keeps_its_main_finding(self):
+        # No mediator, and Argon's fix changes more words, so the same fix is passed over in both reviews.
+        replies = {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **gray and heavy with rain** today.")}
+        ruling = None
+        out, _ = two_lab_review(self.d, replies, {"gpt": {}, "argon": {}}, ruling, fails=(ur.MEDIATOR,))
+        r = json.loads((out / "results.json").read_text())
+        n = next(n for n, _, _, g in ur.ordered_findings(r) if g["rep"]["title"].startswith("Other fix"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            ur.record_decisions(str(n), "ignore", "not this one", out)
+        out, prompts = two_lab_review(self.d, replies, {"gpt": {}, "argon": {}}, ruling, fails=(ur.MEDIATOR,))
+        r, g = self.groups(out)
+        self.assertNotIn("declined", g["Sky color is wrong"])  # the main finding stays
+        self.assertTrue(next(v for k, v in g.items() if k.startswith("Other fix")).get("declined"))
+        self.assertNotIn("Other fix", prompts["review"]["gpt"])  # not passed to the panel as a declined point
+
+    def test_the_page_refuses_a_panel_the_review_would_refuse(self):
+        self.assertIn("two reviewers from labs other than the mediator's", ur.too_few_reviewers(["claude", "gpt"]))
+        self.assertEqual(ur.too_few_reviewers(["claude", "gpt", "gemini"]), "")
+        self.assertEqual(ur.too_few_reviewers(["claude"]), "")
+
+    def test_fixes_that_do_the_same_thing_add_no_disputed_entry(self):
+        out, _ = two_lab_review(
+            self.d, {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **blue** today!")}, {"gpt": {}, "argon": {}},
+            {"Sky color is wrong": "ruling: uphold\nfix: a\nreason: same\nproblem: same"})
+        self.assertFalse([k for k in self.groups(out)[1] if k.startswith("Other fix")])
+
+    def test_with_no_mediator_the_longer_fix_goes_under_disputed(self):
+        long_fix = finding_text("Sky color is wrong", "The sky is green today.", "Green skies are rare.",
+                                "The sky is ~~green~~ 🟢 **gray and heavy with rain** today.")
+        out, _ = two_lab_review(self.d, {"gpt": long_fix, "argon": SKY()}, {"gpt": {}, "argon": {}},
+                                fails=(ur.MEDIATOR,))
+        other = self.groups(out)[1]["Other fix from GPT: Sky color is wrong"]  # gpt's longer fix was passed over
+        self.assertIn("heavy with rain", other["rep"]["body"])
+        self.assertEqual(other["rep"]["problem"], "Green skies are rare.")  # gpt's problem, with gpt's fix
+        self.assertIn("fewest changed words, since no mediator answered", (out / "unified.md").read_text())
+
+    def test_with_no_mediator_the_fix_with_fewest_changed_words_is_kept_with_its_problem(self):
+        long_fix = finding_text("Sky color is wrong", "The sky is green today.", "Green skies are rare.",
+                                "The sky is ~~green~~ 🟢 **gray and heavy with rain** today.")
+        out, _ = two_lab_review(self.d, {"gpt": long_fix, "argon": SKY()}, {"gpt": {}, "argon": {}},
+                                fails=(ur.MEDIATOR,))
+        sky = self.groups(out)[1]["Sky color is wrong"]
+        self.assertEqual(len(sky["alts"]), 1)
+        self.assertEqual(sky["alts"][0]["by"], "argon")
+        self.assertEqual(sky["rep"]["problem"], "The sky is blue, so the claim fails.")  # argon's, with its fix
+        self.assertIn("**blue**", sky["rep"]["body"])
+        md = (out / "unified.md").read_text()
+        self.assertNotIn("**Fix a**", md)
+        self.assertIn("fewest changed words", md)
+        self.assertEqual(ur.changed_words("The sky is ~~green~~ 🟢 **blue** today."), 2)
+
+    def test_with_no_mediator_an_accepted_fix_beats_a_shorter_rejected_one(self):
+        long_fix = finding_text("Sky color is wrong", "The sky is green today.", "Green skies are rare.",
+                                "The sky is ~~green~~ 🟢 **gray and heavy with rain** today.")
+        out, _ = two_lab_review(self.d, {"gpt": long_fix, "argon": SKY()},
+                                {"gpt": {"Sky color is wrong": "agree | disagree"}, "argon": {}}, fails=(ur.MEDIATOR,))
+        sky = self.groups(out)[1]["Sky color is wrong"]
+        self.assertEqual(sky["alts"][0]["by"], "gpt")
+        self.assertEqual(sky["rep"]["problem"], "Green skies are rare.")
+
+    def test_fixes_with_the_same_effect_keep_one_and_say_nothing(self):
+        out, _ = two_lab_review(
+            self.d, {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **blue** today!")}, {"gpt": {}, "argon": {}},
+            {"Sky color is wrong": "ruling: uphold\nfix: a\nreason: same\nproblem: same"})
+        r, g = self.groups(out)
+        self.assertEqual(len(g["Sky color is wrong"]["alts"]), 1)
+        self.assertNotIn("The fixes differ", (out / "unified.md").read_text())
+
+    def test_same_fix_from_both_is_one_fix(self):
+        out, prompts = two_lab_review(self.d, {"gpt": SKY(), "argon": SKY()}, {"gpt": {}, "argon": {}})
+        r, g = self.groups(out)
+        self.assertEqual(len(g["Sky color is wrong"]["alts"]), 1)
+        self.assertIsNone(g["Sky color is wrong"]["fix_issue"])
+        self.assertNotIn("mediate", prompts)
+
+    def test_a_rejected_fix_can_be_replaced_by_the_mediators_own(self):
+        out, _ = two_lab_review(
+            self.d, {"gpt": WATER, "argon": GRASS}, {"argon": {"Water is not dry": "agree | disagree"}, "gpt": {}},
+            {"Water is not dry": "ruling: uphold\nfix: c\nreason: Wet is too loose.\nproblem: same\n---\n"
+                                 "Water is ~~dry~~ 🟢 **liquid at room temperature**."})
+        r, g = self.groups(out)
+        w = g["Water is not dry"]
+        self.assertFalse(w["disputed"])
+        self.assertTrue(w["alts"][0]["unreviewed"])
+        self.assertIn("not reviewed by the panel", (out / "unified.md").read_text())
+        self.assertIn("liquid", w["rep"]["body"])
+
+    def test_a_long_problem_is_shortened_and_the_diff_kept(self):
+        long = " ".join(["word"] * 40) + "."
+        out, prompts = two_lab_review(
+            self.d, {"gpt": finding_text("Long one", "Water is dry.", long, "Water is ~~dry~~ 🟢 **wet**."), "argon": GRASS},
+            {"gpt": {}, "argon": {}}, {"Long one": "ruling: uphold\nfix: a\nreason: ok\nproblem: Water is wet."})
+        r, g = self.groups(out)
+        self.assertIn("TOO LONG", prompts["mediate"][ur.MEDIATOR])
+        self.assertEqual(g["Long one"]["rep"]["problem"], "Water is wet.")
+        self.assertEqual(g["Long one"]["rep"]["fix"], "Water is ~~dry~~ 🟢 **wet**.")
+
+    def test_a_failed_mediator_is_not_replaced_by_a_reviewer(self):
+        out, prompts = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS},
+                                      {"argon": {"Sky color is wrong": "disagree | agree"}, "gpt": {}}, fails=(ur.MEDIATOR,))
+        r, g = self.groups(out)
+        self.assertEqual(list(prompts["mediate"]), [ur.MEDIATOR])
+        self.assertIsNone(r["mediator"])
+        self.assertIsNone(g["Sky color is wrong"]["ruling"])
+        self.assertTrue(any(f["stage"] == "mediate" and f["model"] == ur.MEDIATOR for f in r["failures"]))
+
+    def test_when_no_mediator_answers_disputed_findings_have_no_ruling(self):
+        out, _ = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS},
+                                {"argon": {"Sky color is wrong": "disagree | agree"}, "gpt": {}},
+                                fails=(ur.MEDIATOR, ("mediate", "gpt"), ("mediate", "argon")))
+        r, g = self.groups(out)
+        self.assertTrue(g["Sky color is wrong"]["disputed"])
+        self.assertFalse(g["Sky color is wrong"]["rejected"])
+        self.assertIn("No ruling: the mediator did not answer.", (out / "unified.md").read_text())
+        self.assertTrue(any(f["stage"] == "mediate" for f in r["failures"]))
+        self.assertIsNone(r["mediator"])  # it ruled on nothing, so the review does not name it
+
+    def test_a_logged_out_mediator_gets_no_call_and_leaves_no_ruling(self):
+        with mock.patch.object(ur, "preflight", lambda ms: [m for m in ms if m != ur.MEDIATOR]):
+            out, prompts = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS},
+                                          {"argon": {"Sky color is wrong": "disagree | agree"}, "gpt": {}})
+        r, g = self.groups(out)
+        self.assertNotIn("mediate", prompts)
+        self.assertIsNone(r["mediator"])
+        self.assertIn("No ruling: the mediator did not answer.", (out / "unified.md").read_text())
+
+    def test_three_reviewers_need_a_majority_and_still_get_a_mediator(self):
+        out, prompts = two_lab_review(
+            self.d, {"gpt": SKY() + GRASS, "argon": WATER, "gemini": "NO FINDINGS"},
+            {"argon": {"Sky color is wrong": "agree | agree", "Grass speed unsupported": "partial | agree"},
+             "gemini": {"Sky color is wrong": "disagree | agree", "Grass speed unsupported": "agree | agree",
+                        "Water is not dry": "partial | agree"},
+             "gpt": {"Water is not dry": "disagree | agree"}}, panel=("gpt", "argon", "gemini"))
+        r, g = self.groups(out)
+        self.assertFalse(g["Sky color is wrong"]["disputed"])  # gpt raised, argon agreed: 2 of 3
+        self.assertFalse(g["Grass speed unsupported"]["disputed"])  # gpt raised, gemini agreed: 2 of 3
+        self.assertTrue(g["Water is not dry"]["disputed"])  # argon raised it, partial and disagree: 1 of 3
+        self.assertIn("mediate", prompts)
+
+    def test_the_mediator_login_is_not_checked_when_nothing_needs_it(self):
+        checked = []
+        with mock.patch.object(ur, "preflight", lambda ms: checked.extend(ms) or ms):
+            out, _ = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS}, {"gpt": {}, "argon": {}})
+        self.assertNotIn(ur.MEDIATOR, checked)
+        self.assertFalse(json.loads((out / "results.json").read_text())["failures"])
+
+    def test_a_login_error_on_stdout_reads_as_not_logged_in(self):
+        self.assertTrue(ur.AUTH_ERROR.search("Failed to authenticate: OAuth session expired and could not be refreshed"))
+
+    def test_three_fixes_keep_their_letters_and_own_is_the_mediators(self):
+        replies = {"gpt": SKY(), "argon": SKY("The sky is ~~green~~ 🟢 **gray** today."),
+                   "gemini": SKY("The sky is ~~green~~ 🟢 **azure** today.")}
+        out, prompts = two_lab_review(self.d, replies, {"gpt": {}, "argon": {}, "gemini": {}},
+                                      {"Sky color is wrong": "ruling: uphold\nfix: c,b\nreason: Both are plausible.\nproblem: same"},
+                                      panel=("gpt", "argon", "gemini"))
+        sky = self.groups(out)[1]["Sky color is wrong"]
+        self.assertEqual([a["label"] for a in sky["alts"]], ["c"])
+        self.assertFalse(any(a.get("unreviewed") for a in sky["alts"]))  # c is a reviewer's fix here
+        self.assertIn("own is your own fix", prompts["mediate"][ur.MEDIATOR])
+        d2 = self.d / "own"
+        d2.mkdir()
+        out, _ = two_lab_review(d2, replies, {"gpt": {}, "argon": {}, "gemini": {}},
+                                {"Sky color is wrong": "ruling: uphold\nfix: own\nreason: All three miss it.\nproblem: same\n---\n"
+                                                       "The sky is ~~green~~ 🟢 **blue at noon** today."},
+                                panel=("gpt", "argon", "gemini"))
+        sky = self.groups(out)[1]["Sky color is wrong"]
+        self.assertTrue(sky["alts"][0]["unreviewed"])
+        self.assertIn("blue at noon", sky["rep"]["body"])
+
+    def test_items_the_mediator_skips_stay_unruled(self):
+        def med(m, title):
+            return "ruling: uphold\nfix: a\nreason: Real.\nproblem: same" if title == "Sky color is wrong" else None
+        out, prompts = two_lab_review(self.d, {"gpt": SKY() + GRASS, "argon": WATER},
+                                      {"argon": {"Sky color is wrong": "disagree | agree",
+                                                 "Grass speed unsupported": "disagree | agree"}, "gpt": {}}, med)
+        g = self.groups(out)[1]
+        self.assertEqual(g["Sky color is wrong"]["ruling"]["by"], ur.MEDIATOR)
+        self.assertIsNone(g["Grass speed unsupported"]["ruling"])
+        self.assertFalse(g["Grass speed unsupported"]["rejected"])
+        self.assertEqual(list(prompts["mediate"]), [ur.MEDIATOR])
+
+    def test_a_problem_of_two_sentences_is_shortened(self):
+        self.assertEqual(ur.sentences("No baseline is given, e.g. last year."), 1)
+        self.assertEqual(ur.sentences("No baseline. The claim fails."), 2)
+        out, prompts = two_lab_review(
+            self.d, {"gpt": finding_text("Two sentences", "Water is dry.", "Water is wet. The claim fails.",
+                                         "Water is ~~dry~~ 🟢 **wet**."), "argon": GRASS},
+            {"gpt": {}, "argon": {}}, {"Two sentences": "ruling: uphold\nfix: a\nreason: ok\nproblem: Water is wet, so the claim fails."})
+        self.assertIn("TOO LONG", prompts["mediate"][ur.MEDIATOR])
+        self.assertEqual(self.groups(out)[1]["Two sentences"]["rep"]["problem"], "Water is wet, so the claim fails.")
+
+    def test_a_deletion_only_fix_from_the_mediator_is_kept(self):
+        out, _ = two_lab_review(
+            self.d, {"gpt": WATER, "argon": GRASS}, {"argon": {"Water is not dry": "agree | disagree"}, "gpt": {}},
+            {"Water is not dry": "ruling: uphold\nfix: own\nreason: Cut the claim.\nproblem: same\n---\n~~Water is dry.~~"})
+        w = self.groups(out)[1]["Water is not dry"]
+        self.assertTrue(w["alts"][0]["unreviewed"])
+        self.assertEqual(w["alts"][0]["fix"], "~~Water is dry.~~")
+
+    def test_a_missing_mediator_cli_leaves_no_ruling(self):
+        out, prompts = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS},
+                                      {"argon": {"Sky color is wrong": "disagree | agree"}, "gpt": {}}, missing=(ur.MEDIATOR,))
+        r, g = self.groups(out)
+        self.assertNotIn("mediate", prompts)
+        self.assertIsNone(g["Sky color is wrong"]["ruling"])
+        self.assertTrue(any(f["stage"] == "preflight" and f["model"] == ur.MEDIATOR for f in r["failures"]))
+
+    def test_a_disputed_finding_says_when_its_fix_is_the_mediators_own(self):
+        out, _ = two_lab_review(
+            self.d, {"gpt": SKY(), "argon": GRASS}, {"argon": {"Sky color is wrong": "partial | disagree"}, "gpt": {}},
+            {"Sky color is wrong": "ruling: uphold\nfix: own\nreason: Real.\nproblem: same\n---\n"
+                                   "The sky is ~~green~~ 🟢 **gray** today."})
+        self.assertIn("own, not reviewed by the panel", (out / "unified.md").read_text())
+
+    def test_a_disputed_one_word_fix_is_not_a_typo(self):
+        typo = finding_text("Typo", "Water is dry.", "Spelling.", "Water is ~~dry~~ 🟢 **dyr**.", "Nitpick")
+        out, _ = two_lab_review(self.d, {"gpt": typo, "argon": GRASS}, {"argon": {"Typo": "partial | agree"}, "gpt": {}})
+        g = self.groups(out)[1]["Typo"]
+        self.assertTrue(g["disputed"])
+        self.assertFalse(ur.is_typo(g))
+
+    def test_three_reviewer_main_review_findings_are_tagged_majority(self):
+        out, _ = two_lab_review(self.d, {"gpt": GRASS, "argon": WATER, "gemini": SKY()},
+                                {"argon": {"Grass speed unsupported": "agree | agree"},
+                                 "gemini": {"Grass speed unsupported": "partial | agree"}, "gpt": {}},
+                                panel=("gpt", "argon", "gemini"))
+        g = self.groups(out)[1]["Grass speed unsupported"]
+        self.assertFalse(g["disputed"])
+        self.assertEqual(ur.vote_tag(g), "Majority")
+
+    def test_applied_and_ignore_take_a_fix_letter(self):
+        out, _ = two_lab_review(self.d, {"gpt": SKY(), "argon": GRASS}, {"gpt": {}, "argon": {}})
+        with contextlib.redirect_stdout(io.StringIO()) as s:
+            ur.record_decisions("1b", "applied", "test", out)
+        self.assertIn("recorded as applied", s.getvalue())
+
+    def test_iterate_skips_disputed_findings_and_differing_fixes(self):
+        base = {"status": None, "form": "edit", "where": "draft", "applicable": True, "slot": False, "severity": "Minor"}
+        self.assertTrue(ur.auto_applies({**base, "tag": "Unanimous"}))
+        self.assertFalse(ur.auto_applies({**base, "tag": "Disputed"}))
+        self.assertFalse(ur.auto_applies({**base, "tag": "Fixes differ"}))
+
+
+SEVEN = ["Rivers freeze each winter", "Copper conducts heat well", "Owls hunt after sunset", "Glass melts near a forge",
+         "Maples drop red leaves", "Bread rises with yeast", "Comets orbit the sun"]
+
+
+def claims(*ns, severity="Major", work=None):
+    """One finding per claim number in DRAFT7, so two reviewers with the same text agree on each.
+    work is one value for all, or {claim number: value}."""
+    return "".join(finding_text(f"Claim {n} fails", f"{SEVEN[n - 1]}.", "It fails.",
+                                f"{SEVEN[n - 1]} 🟢 **in no case**.", severity,
+                                work.get(n) if isinstance(work, dict) else work) for n in ns)
+
+
+DRAFT7 = "# Intro\n\n" + "\n\n".join(f"{x}." for x in SEVEN) + "\n"
+
+
+class CapMajors(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_review(self, ns=range(1, 8), votes=None, panel=("gpt", "argon"), **kw):
+        out, prompts = two_lab_review(self.d, {m: claims(*ns) for m in panel}, votes or {"gpt": {}, "argon": {}},
+                                      draft_text=DRAFT7, panel=panel, **kw)
+        r = json.loads((out / "results.json").read_text())
+        return {g["rep"]["title"]: g["severity"] for g in r["groups"]}, prompts, r
+
+    def test_seven_majors_become_five_by_the_mediators_rank(self):
+        sev, prompts, r = self.run_review(rank="keep: J7, J6, J3, J2, J1")
+        self.assertEqual([n for n in range(1, 8) if sev[f"Claim {n} fails"] == "Major"], [1, 2, 3, 6, 7])
+        self.assertEqual([n for n in range(1, 8) if sev[f"Claim {n} fails"] == "Minor"], [4, 5])
+        self.assertIn("[J4] Claim 4 fails", prompts["rank"][ur.MEDIATOR])
+        self.assertEqual(r["failures"], [])
+        # Numbered after the cap: the five Majors come first.
+        self.assertEqual([sev for _, sev, _, _ in ur.ordered_findings(r)], ["Major"] * 5 + ["Minor"] * 2)
+
+    def test_five_majors_need_no_rank(self):
+        sev, prompts, _ = self.run_review(range(1, 6))
+        self.assertEqual(set(sev.values()), {"Major"})
+        self.assertNotIn("rank", prompts)
+
+    def test_mediator_failure_falls_back_to_the_votes(self):
+        sev, _, r = self.run_review(fails=(("rank", ur.MEDIATOR),))
+        self.assertEqual([n for n in range(1, 8) if sev[f"Claim {n} fails"] == "Major"], [1, 2, 3, 4, 5])
+        self.assertTrue(any(f["stage"] == "rank" for f in r["failures"]))
+
+    def test_a_reply_with_no_ids_falls_back_and_is_reported(self):
+        sev, _, r = self.run_review(rank="I cannot decide")
+        self.assertEqual(list(sev.values()).count("Major"), 5)
+        self.assertTrue(any(f["stage"] == "rank" and "no ids" in f["reason"] for f in r["failures"]))
+
+    def test_a_short_rank_is_filled_from_the_votes(self):
+        sev, _, _ = self.run_review(rank="keep: J7, J99, J7")
+        self.assertEqual([n for n in range(1, 8) if sev[f"Claim {n} fails"] == "Major"], [1, 2, 3, 4, 7])
+
+    def test_one_reviewer_is_capped_without_a_mediator(self):
+        sev, prompts, _ = self.run_review(panel=("gpt",), votes={"gpt": {}})
+        self.assertEqual(list(sev.values()).count("Major"), 5)
+        self.assertNotIn("rank", prompts)
+
+    def test_fallback_prefers_agreed_then_more_reviewers_then_votes(self):
+        g = lambda t, **kw: {"rep": {"title": t}, "severity": "Major", "pos": 0, "raised_by": ["a"], "frac": 1, **kw}
+        gs = [g("disputed", disputed=True, raised_by=["a", "b"]), g("low", frac=0.2), g("one"),
+              g("two", raised_by=["a", "b"]), g("declined", declined={"id": "D1"}), g("held", held="churn"),
+              g("rejected", rejected=True), g("other", other_of="two")]
+        self.assertEqual([x["rep"]["title"] for x in ur.open_majors(gs)], ["two", "one", "low", "disputed"])
+        self.assertEqual([x["rep"]["title"] for x in ur.cap_majors(gs, room=2)], ["low", "disputed"])
+        self.assertEqual([x["rep"]["title"] for x in gs if x["severity"] == "Major"],
+                         ["one", "two", "declined", "held", "rejected", "other"])
+        self.assertEqual([x["rep"]["title"] for x in ur.cap_majors([g("new")], room=0)], ["new"])
+
+    def test_every_prompt_rates_against_central_claims(self):
+        for p in (ur.review_prompt("draft", "", "rules"), ur.VOTE, ur.MEDIATE, ur.RANK, ur.reviewer_rules()):
+            self.assertIn("central", p)
+        for p in (ur.review_prompt("draft", "", "rules"), ur.VOTE, ur.MEDIATE):
+            self.assertNotRegex(p, r"Major,? \(?a claim")
+            self.assertRegex(p, r"missing reference")
+        self.assertIn("at most five Majors", ur.reviewer_rules())
+
+
+class NotesFile(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.notes = self.d / "notes" / "review.md"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def review(self, replies, votes=None, mediation=None, rank=""):
+        out, _ = two_lab_review(self.d, replies, votes or {"gpt": {}, "argon": {}}, mediation, rank=rank)
+        with mock.patch.object(ur.runtime, "log", lambda *a: None):
+            return ur.write_notes(self.d / "memo.md", out), out
+
+    def test_first_review_writes_sets_in_order_and_an_about_section(self):
+        path, _ = self.review({"gpt": SKY() + GRASS, "argon": WATER},
+                              {"argon": {"Grass speed unsupported": "partial | agree"}, "gpt": {}})
+        self.assertEqual(path, self.notes)
+        t = path.read_text()
+        self.assertTrue(t.startswith("# Review of memo.md\n"))
+        self.assertIn("### B1. Sky color is wrong", t)
+        self.assertIn("### B2. Water is not dry", t)
+        self.assertIn("### X1. Grass speed unsupported (Minor)", t)
+        self.assertIn("*Intro · memo.md, line 3*", t)
+        self.assertLess(t.index("## Minor"), t.index("## Disputed"))
+        self.assertLess(t.index("## Disputed"), t.index("## About this review"))
+        self.assertIn("- Open items: 2 Minor, 1 Disputed.", t)
+        self.assertIn("ties broken by Claude Opus", t)  # the scripted mediator ruled on X1
+
+    def renumber(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ur.renumber(self.notes)
+        return out.getvalue()
+
+    def swap(self):
+        """Put B2 above B1 in the file, as the user might."""
+        t = self.notes.read_text()
+        a, b, c = t.index("### B1."), t.index("### B2."), t.index("## About this review")
+        self.notes.write_text(t[:a] + t[b:c] + t[a:b] + t[c:])
+
+    def test_renumber_follows_file_order_and_the_next_review_knows_every_item(self):
+        replies = {"gpt": SKY(), "argon": WATER}
+        self.review(replies)
+        self.swap()
+        self.renumber()
+        for _ in range(2):
+            t = self.notes.read_text()
+            self.assertIn("### B1. Water is not dry", t)
+            self.assertIn("### B2. Sky color is wrong", t)
+            self.assertEqual(t.count("\n### B"), 2)
+            self.assertEqual(t.count("B2 is now B1, B1 is now B2."), 1)
+            self.assertNotIn("never reused", t)
+            self.review(replies)
+        self.assertNotIn(ur.NOT_RAISED, t)
+        self.assertIn("already run in file order", self.renumber())
+        self.swap()
+        self.renumber()
+        self.assertEqual(self.notes.read_text().count("- Earlier ids ("), 2)
+
+    def test_renumber_keeps_two_items_with_one_title_apart(self):
+        cite = lambda q: finding_text("Missing citation", q, "No source is given.", f"{q[:-1]} 🟢 **{{{{citation: Author, year}}}}**.")
+        replies = {"gpt": cite("The sky is green today.") + cite("Water is dry."), "argon": GRASS}
+        self.review(replies)
+        t = self.notes.read_text()
+        first = t.index("### B1.")
+        about = t.index("## About this review")
+        items = re.split(r"(?=^### )", t[first:about], flags=re.M)[1:]
+        self.notes.write_text(t[:first] + "".join(reversed(items)) + t[about:])
+        self.renumber()
+        self.review(replies)
+        t = self.notes.read_text()
+        self.assertEqual(t.count("\n### B"), 3)
+        self.assertRegex(t, r"### B1\. .*\n\*Intro · memo.md, line 7\*")
+        self.assertRegex(t, r"### B3\. .*\n\*Intro · memo.md, line 3\*")
+
+    def test_renumber_closes_gaps_and_a_deleted_item_stays_deleted(self):
+        replies = {"gpt": SKY() + GRASS, "argon": WATER}
+        self.review(replies)
+        t = self.notes.read_text()
+        a, b = t.index("### B1. Sky"), t.index("### B2.")
+        self.notes.write_text(t[:a] + t[b:])
+        self.renumber()
+        t = self.notes.read_text()
+        self.assertIn("B2 is now B1, B3 is now B2, B1 had closed.", t)
+        self.assertIn("<!-- next ids: A1, B3, C1, X1 -->", t)
+        self.assertIn("- Open items: 2 Minor.", t)
+        self.review(replies)
+        t = self.notes.read_text()
+        self.assertNotIn("Sky color is wrong", t)
+        self.assertIn("### B1. Grass", t)
+        self.assertEqual(t.count("\n### B"), 2)
+        a, b = t.index("### B1. Grass"), t.index("### B2.")  # a second B1 closes
+        self.notes.write_text(t[:a] + t[b:])
+        self.renumber()
+        self.review(replies)
+        t = self.notes.read_text()
+        self.assertIn("### B1. Water", t)
+        self.assertEqual(t.count("\n### B"), 1)
+
+    def test_renumber_resets_the_next_id_when_only_the_last_item_closed(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        f = self.d / "memo.md"
+        f.write_text(f.read_text().replace("Water is dry.", "Water is wet."))
+        self.review({"gpt": SKY(), "argon": SKY()})  # B2 closes as applied
+        self.renumber()
+        self.assertIn("already run in file order", self.renumber())
+        self.assertIn("B2 had closed.", self.notes.read_text())
+        self.review({"gpt": SKY() + GRASS, "argon": SKY()})
+        t = self.notes.read_text()
+        self.assertIn("### B1. Sky color is wrong", t)
+        self.assertIn("### B2. Grass speed unsupported", t)
+
+    def test_renumber_changes_references_and_leaves_what_may_be_the_drafts_words(self):
+        self.notes.parent.mkdir()
+        self.notes.write_text("""# Review of memo.md
+
+## Major
+
+### B4. Moved up
+See C2, B7.1, and B7a.
+Table B7 is in the draft.
+The "B7 cells" are a quote, so C2 waits.
+Code ``B7`` is literal.
+
+#### B4.1. Part
+The plan is in B7.
+
+### A1. Second
+The old point was A2. C2 to C9 are small. Code `B7`.
+
+As B7 says, ~~old~~ 🟢 **new**.
+
+```
+B7
+```
+
+## Minor
+
+### B7. Third B4
+| x | (B4.1) |
+
+## Nitpicks
+
+### C2. Small
+
+## About this review
+
+B4 depends on B7.
+
+Closed, by their earlier ids: B7 and C2.
+""")
+        out = self.renumber()
+        t = self.notes.read_text()
+        for line in ("### A1. Moved up", "See C1, B1.1, and B1a.",
+                     "Table B7 is in the draft.", "The \"B7 cells\" are a quote, so C2 waits.", "Code ``B7`` is literal.", "#### A1.1. Part",
+                     "The plan is in B1.", "### A2. Second", "The old point was A2. C2 to C9 are small. Code `B7`.",
+                     "As B7 says, ~~old~~ 🟢 **new**.", "```\nB7\n```", "### B1. Third B4", "| x | (A1.1) |", "### C1. Small",
+                     "A1 depends on B1.", "Closed, by their earlier ids: B7 and C2.", "B4 is now A1, A1 is now A2, B7 is now B1, C2 is now C1."):
+            self.assertIn(line + "\n", t)
+        for n in (7, 8, 9, 15, 17, 20, 25, 36):
+            self.assertIn(f"  line {n}: ", out.split("Check by hand")[1])
+
+    def test_renumber_leaves_an_id_the_draft_itself_uses(self):
+        (self.d / "memo.md").write_text("# Intro\n\nThe sky is green today.\n\nGrass grows slowly, as C1 and B2 plants do.\n\nWater is dry.\n")
+        replies = {"gpt": SKY(), "argon": WATER}
+        self.review(replies)
+        t = self.notes.read_text()
+        self.notes.write_text(t.replace("## About", "B2 plants differ.\n\nB1 does not.\n\n## About"))
+        self.swap()
+        self.renumber()
+        self.assertIn("B2 plants differ.\n\nB2 does not.", self.notes.read_text())
+
+    def move(self, old, new, head):
+        """Move an item under another section by hand, as the skill says: new id, old id in the heading."""
+        t = self.notes.read_text()
+        a = t.index(f"### {old}.")
+        b = min(x for x in (t.find("\n### ", a + 1) + 1, t.find("\n## ", a) + 1) if x > 0)
+        line, _, rest = t[a:b].partition("\n")
+        was = f" (was {old})" if new != old else ""
+        item = line.replace(f"### {old}.", f"### {new}.") + was + "\n" + rest
+        t = t[:a] + t[b:]
+        self.notes.write_text(t.replace("## Minor", f"## {head}\n\n{item}## Minor", 1))
+
+    def test_renumber_follows_an_item_moved_by_hand_before_the_next_review(self):
+        replies = {"gpt": SKY() + GRASS, "argon": WATER}
+        self.review(replies)
+        t = self.notes.read_text()
+        self.notes.write_text(t.replace("## About", "Author: B2 waits for B3.\n\n## About"))
+        self.move("B2", "A7", "Major")
+        self.renumber()
+        for _ in range(2):
+            t = self.notes.read_text()
+            self.assertIn("### A1. Grass speed unsupported", t)
+            self.assertLess(t.index("### A1."), t.index("## Minor"))
+            self.assertIn("### B2. Water is not dry", t)
+            self.assertEqual(t.count("Grass speed unsupported"), 1)
+            self.assertNotIn("(was", t)
+            self.assertIn("Author: A1 waits for B2.", t)
+            self.assertIn("B2 and A7 are now A1, B3 is now B2.", t)
+            self.review(replies)  # rated Minor again, and stays where the user put it
+
+    def test_renumber_keeps_an_item_the_user_put_in_another_set_under_its_old_id(self):
+        replies = {"gpt": SKY(), "argon": WATER}
+        self.review(replies)
+        self.move("B2", "B2", "Major")
+        self.renumber()
+        self.review(replies)
+        t = self.notes.read_text()
+        self.assertIn("### A1. Water is not dry", t)
+        self.assertLess(t.index("### A1."), t.index("## Minor"))
+        self.assertIn("- Open items: 1 Major, 1 Minor.", t)
+
+    def test_an_item_moved_by_hand_onto_a_closed_id_is_not_lost(self):
+        for renumber in (True, False):
+            with self.subTest(renumber=renumber):
+                for f in (self.d / "memo.md", self.notes, ur.notes_map_file()):
+                    f.unlink(missing_ok=True)
+                self.majors([1, 2], [3])
+                f = self.d / "memo.md"
+                f.write_text(f.read_text().replace(f"{SEVEN[2]}.", f"{SEVEN[2]} in no case."))
+                self.majors([1, 2], [4])  # B1 closes as applied
+                t = self.notes.read_text()
+                self.notes.write_text(t.replace("## About", "Author: B1 was easy.\n\n## About"))
+                self.move("A2", "B1", "Minor")
+                a, _, b = self.notes.read_text().rpartition("## Minor\n\n")
+                self.notes.write_text(a + b)  # one Minor section
+                if renumber:
+                    self.assertIn("Author: B1 was easy.", self.renumber())  # which B1 is unclear
+                for _ in range(2):
+                    t = self.majors([1, 2], [4])
+                    self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1"], ["B1", "B2"]))
+                    self.assertIn("### B1. Claim 2 fails", t)
+                    self.assertEqual(t.count("Claim 2 fails"), 1)
+
+    def test_an_item_moved_by_hand_twice_before_the_next_review_keeps_its_record(self):
+        self.majors([1, 2], [3])
+        self.move("A2", "B2", "Major")
+        self.notes.write_text(self.notes.read_text().replace("### B2.", "### A9.").replace("(was A2)", "(was A2, B2)"))
+        for _ in range(2):
+            t = self.majors([1], [2, 3])  # rated Minor, and stays where the user put it
+            items = json.loads(ur.notes_map_file().read_text())[str(self.notes)]["items"]
+            self.assertEqual({k: (v["title"], v.get("closed")) for k, v in items.items()},
+                             {"A1": ("Claim 1 fails", None), "A9": ("Claim 2 fails", None), "B1": ("Claim 3 fails", None)})
+            self.assertTrue(items["A9"]["pinned"])
+            self.assertEqual(t.count("Claim 2 fails"), 1)
+
+    def test_an_item_with_its_own_record_does_not_take_one_under_an_id_it_had(self):
+        self.majors([1, 2], [3])
+        self.majors([1], [2, 3])  # A2 is now B2
+        store = json.loads(ur.notes_map_file().read_text())
+        items = store[str(self.notes)]["items"]
+        items["A2"] = {**items["A1"], "title": "Another", "quote": "Other words."}
+        ur.notes_map_file().write_text(json.dumps(store))
+        self.majors([1], [2, 3])
+        items = json.loads(ur.notes_map_file().read_text())[str(self.notes)]["items"]
+        self.assertEqual(items["B2"]["title"], "Claim 2 fails")
+        self.assertEqual((items["A2"]["title"], items["A2"]["closed"]), ("Another", "removed by hand"))
+
+    def test_items_moved_by_hand_in_a_chain_keep_their_records(self):
+        self.majors([1, 2], [3])
+        t = self.notes.read_text()
+        head = {n: re.search(rf"### \w+\. (.*Claim {n} fails.*)", t).group(1) for n in (2, 3)}
+        t = t.replace(f"### B1. {head[3]}", f"### B5. {head[3]} (was B1)")
+        c = re.search(r"### A2\..*?(?=## Minor)", t, re.S).group(0)
+        self.notes.write_text(t.replace(c, "").replace("## About", c.replace(f"### A2. {head[2]}", f"### B1. {head[2]} (was A2)") + "## About"))
+        for _ in range(2):
+            t = self.majors([1, 2], [3])
+            items = json.loads(ur.notes_map_file().read_text())[str(self.notes)]["items"]
+            self.assertEqual({k: v["title"][:13] for k, v in items.items()},
+                             {"A1": "Claim 1 fails", "B1": "Claim 2 fails", "B5": "Claim 3 fails"})
+            self.assertEqual(t.count("\n### "), 3)
+
+    def test_an_item_moved_by_hand_onto_the_id_of_one_the_user_deleted(self):
+        t = self.majors([1, 2], [3])
+        a, b = t.index("### B1."), t.index("## About")
+        c = re.search(r"### A2\..*?(?=## Minor)", t, re.S).group(0)
+        head, _, body = c.partition("\n")
+        self.notes.write_text((t[:a] + head.replace("A2.", "B1.") + " (was A2)\n" + body + t[b:]).replace(c, ""))
+        for _ in range(2):
+            t = self.majors([1, 2], [3])
+            self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1"], ["B1"]))
+            self.assertIn("### B1. Claim 2 fails", t)  # and claim 3 stays deleted
+            items = json.loads(ur.notes_map_file().read_text())[str(self.notes)]["items"]
+            self.assertTrue(items["B1"]["title"].startswith("Claim 2 fails"))
+
+    def test_renumber_after_the_script_moved_an_item(self):
+        self.majors([1, 2], [3])
+        t = self.majors([1, 4], [2, 3])
+        self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1", "A3"], ["B1", "B2"]))
+        self.notes.write_text(t.replace("## About", "Author: A2 waits for A3.\n\n## About"))
+        self.renumber()
+        for _ in range(2):
+            t = self.notes.read_text()
+            self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1", "A2"], ["B1", "B2"]))
+            self.assertIn("A3 is now A2, A2 is now B2.", t)
+            self.assertIn("Author: B2 waits for A2.", t)
+            self.assertNotIn("(was", t)
+            self.assertIn("<!-- next ids: A3, B3, C1, X1 -->", t)
+            self.assertEqual(t.count("Claim 2 fails"), 1)
+            self.majors([1, 4], [2, 3])
+        t = self.majors([1, 2, 4], [3])  # rated Major again, and free to move
+        self.assertRegex(t, r"### A3\. Claim 2 fails .*\(was B2\)")
+        self.renumber()
+        self.assertIn("B2 is now A3", self.notes.read_text())
+
+    def test_renumber_prints_a_line_that_uses_an_id_from_before_an_earlier_renumbering(self):
+        self.notes.parent.mkdir()
+        self.notes.write_text("# Review of memo.md\n\n## Minor\n\n### B7. First (was A4)\n\nText.\n\n"
+                              "## Nitpicks\n\n### C1. Second\n\nText.\n\n## About this review\n\nCounts.\n")
+        self.renumber()
+        t = self.notes.read_text()
+        self.assertIn("A4 and B7 are now B1.", t)
+        self.notes.write_text(t.replace("## Minor\n\n### B1. First\n\nText.", "").replace(
+            "## About", "### B1. First\n\nSee A4. C1 stays.\n\n## About"))
+        out = self.renumber()
+        t = self.notes.read_text()
+        self.assertIn("### C2. First", t)
+        self.assertIn("See A4. C1 stays.", t)
+        self.assertIn("See A4. C1 stays.", out.split("Check by hand")[1])
+        out = self.renumber()  # nothing to renumber now, and the line is still printed
+        self.assertIn("already run in file order", out)
+        self.assertIn("See A4. C1 stays.", out.split("Check by hand")[1])
+        self.assertEqual(self.notes.read_text(), t)
+
+    def test_renumber_does_not_claim_a_closed_items_id_for_the_item_that_names_it(self):
+        self.majors([1, 2], [3])
+        f = self.d / "memo.md"
+        f.write_text(f.read_text().replace("Copper conducts heat well.", "Copper conducts heat well in no case."))
+        t = self.majors([1], [3])  # A2 closes as applied
+        self.notes.write_text(t.replace("## About", "### B2. My own note (was A2)\n\nKeep this.\n\n## About"))
+        self.renumber()
+        t = self.notes.read_text()
+        self.assertIn("A2 had closed.", t)
+        self.assertNotIn("are now", t)
+        self.assertIn("### B2. My own note", t)
+
+    def test_renumber_refuses_a_file_that_is_not_a_notes_file_or_has_one_id_twice(self):
+        f = self.d / "memo.md"
+        f.write_text("### A2. A heading\n")
+        with self.assertRaises(SystemExit):
+            ur.renumber(f)
+        f.write_text("### A2. One\n\n### A2. Two\n\n## About this review\n")
+        with self.assertRaises(SystemExit):
+            ur.renumber(f)
+        self.assertIn("### A2. Two", f.read_text())
+
+    def test_renumber_restores_the_file_when_the_record_cannot_be_written(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        self.swap()
+        before, write = self.notes.read_text(), ur.write_atomic
+        def fail(path, text):
+            if path == ur.notes_map_file():
+                raise OSError("full")
+            write(path, text)
+        with mock.patch.object(ur, "write_atomic", fail), self.assertRaises(OSError):
+            self.renumber()
+        self.assertEqual(self.notes.read_text(), before)
+
+    def test_a_merged_item_under_a_new_id_is_left_alone(self):
+        replies = {"gpt": SKY(), "argon": WATER}
+        self.review(replies)
+        t = self.notes.read_text()
+        a, b = t.index("### B1."), t.index("## About this review")
+        merged = "### B3. Two wrong facts\n\n#### B3.1. Sky\n\nText.\n\n#### B3.2. Water\n\nText.\n\n"
+        self.notes.write_text(t[:a] + merged + t[b:])
+        self.review(replies)
+        t = self.notes.read_text()
+        self.assertIn(merged.strip(), t)
+        self.assertEqual(t.count("### B3."), 3)
+        self.assertNotIn("Sky color is wrong", t)
+
+    def test_an_open_item_the_mediator_drops_is_closed(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        path, _ = self.review({"gpt": SKY(), "argon": WATER}, {"argon": {"Sky color is wrong": "disagree | agree"}, "gpt": {}},
+                              {"Sky color is wrong": "ruling: drop\nfix: a\nreason: Green is right here.\nproblem: same"})
+        t = path.read_text()
+        self.assertNotIn("### B1.", t)
+        self.assertIn("B1 (dropped by the mediator)", t)
+
+    def test_a_lost_id_map_does_not_duplicate_items(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        ur.notes_map_file().unlink()
+        path, _ = self.review({"gpt": SKY(), "argon": WATER})
+        t = path.read_text()
+        self.assertEqual(t.count("Sky color is wrong"), 1)
+        self.assertEqual(t.count("Water is not dry"), 1)
+        self.assertNotIn("### B3.", t)
+
+    def test_two_findings_with_one_title_keep_their_own_items(self):
+        cite = lambda q: finding_text("Missing citation", q, "No source is given.", f"{q[:-1]} 🟢 **{{{{citation: Author, year}}}}**.")
+        self.review({"gpt": cite("The sky is green today.") + cite("Water is dry."), "argon": GRASS})
+        t = self.notes.read_text()
+        sky_id = re.search(r"### (B\d)\. Missing citation.*\n\*Intro · memo.md, line 3\*", t).group(1)
+        water_id = re.search(r"### (B\d)\. Missing citation.*\n\*Intro · memo.md, line 7\*", t).group(1)
+        path, _ = self.review({"gpt": cite("Water is dry."), "argon": GRASS})
+        t = path.read_text()
+        self.assertIn(ur.NOT_RAISED, t.split(f"### {sky_id}.")[1].split("###")[0])
+        self.assertNotIn(ur.NOT_RAISED, t.split(f"### {water_id}.")[1].split("###")[0])
+
+    def test_a_lost_id_map_after_a_close_does_not_reuse_the_id(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        f = self.d / "memo.md"
+        f.write_text(f.read_text().replace("The sky is green today.", "The sky is blue today."))
+        self.review({"gpt": WATER, "argon": WATER})  # B1 closes as applied
+        self.assertIn("<!-- next ids: A1, B3, C1, X1 -->", self.notes.read_text())
+        ur.notes_map_file().unlink()
+        path, _ = self.review({"gpt": WATER + GRASS, "argon": WATER})
+        t = path.read_text()
+        self.assertIn("### B3. Grass speed unsupported", t)
+        self.assertNotIn("### B1.", t)
+
+    def test_notes_for_a_converted_file_go_beside_the_file_the_user_named(self):
+        _, out = self.review({"gpt": SKY(), "argon": WATER})
+        src = self.d / "elsewhere" / "paper.docx"
+        src.parent.mkdir()
+        src.write_text("x")
+        with mock.patch.object(ur.runtime, "log", lambda *a: None):
+            path = ur.write_notes(self.d / "memo.md", out, src)
+        self.assertEqual(path, src.parent / "notes" / "review.md")
+        self.assertTrue(path.read_text().startswith("# Review of paper.docx\n"))
+
+    def test_an_applied_item_does_not_take_a_finding_on_the_same_sentence(self):
+        f = self.d / "memo.md"
+        f.write_text("# Intro\n\nThe sky is green today, and the clouds over the hills are purple.\n\nGrass grows slowly.\n")
+        s = "The sky is green today, and the clouds over the hills are purple."
+        color = finding_text("Sky color is wrong", s, "The sky is blue.", s.replace("~~", "").replace("green", "~~green~~ 🟢 **blue**"))
+        clouds = lambda q: finding_text("Clouds are not purple", q, "Clouds are white.", q.replace("purple", "~~purple~~ 🟢 **white**"))
+        self.review({"gpt": color, "argon": clouds(s)})
+        t = self.notes.read_text()
+        clouds_id = re.search(r"### (B\d)\. Clouds", t).group(1)
+        f.write_text(f.read_text().replace("green", "blue"))  # the author applies the color fix
+        path, _ = self.review({"gpt": GRASS, "argon": clouds(s.replace("green", "blue"))})
+        t = path.read_text()
+        self.assertNotIn("Sky color is wrong", t.split("## About")[0])
+        self.assertIn(f"### {clouds_id}. Clouds are not purple", t)
+        self.assertNotIn(ur.NOT_RAISED, t.split(f"### {clouds_id}.")[1].split("###")[0])
+        self.assertEqual(t.count("Clouds are not purple"), 1)
+
+    def test_dropped_findings_stay_out_of_the_notes_file(self):
+        path, _ = self.review({"gpt": SKY(), "argon": WATER}, {"argon": {"Sky color is wrong": "disagree | agree"}, "gpt": {}},
+                              {"Sky color is wrong": "ruling: drop\nfix: a\nreason: The sky is green here.\nproblem: same"})
+        t = path.read_text()
+        self.assertNotIn("### B1. Sky", t)
+        self.assertNotIn("Sky color is wrong", t)
+        self.assertNotIn("Next free ids", t)
+
+    def heads(self, t, name):
+        return re.findall(r"^### (\w+)\.", t.split(f"## {name}\n")[1].split("\n## ")[0], re.M)
+
+    def test_about_sorts_the_majors_by_the_work_their_fixes_need(self):
+        t = self.majors([1, 2, 3], work={1: "new work", 2: "edit", 3: "new work"})
+        about = t.split("## About this review")[1]
+        self.assertIn("- Majors that need new analysis, data, or results: A1, A3. Majors an edit to the text fixes: A2.", about)
+        self.assertNotIn("Not sorted", about)
+
+    def test_about_marks_majors_no_reviewer_sorted(self):
+        t = self.majors([1, 2], work={1: "edit"})
+        self.assertIn("- Majors an edit to the text fixes: A1. Not sorted: A2.", t)
+
+    def test_a_repeat_without_a_tag_keeps_the_earlier_one(self):
+        self.majors([1], work="new work")
+        t = self.majors([1])
+        self.assertIn("- Majors that need new analysis, data, or results: A1.", t)
+
+    def test_carry_over_passes_the_earlier_tag_on(self):
+        g = {"rep": {"title": "T", "quote": "q"}, "rejected": False}
+        ur.carry_over([g], [{"key": "K1", "seen": 1, "title": "T", "quote": "q", "work": "new work"}], "q")
+        self.assertEqual(g["work"], "new work")
+        g = {"rep": {"title": "T", "quote": "q"}, "rejected": False, "work": "edit"}
+        ur.carry_over([g], [{"key": "K1", "seen": 1, "title": "T", "quote": "q", "work": "new work"}], "q")
+        self.assertEqual(g["work"], "edit")
+
+    def test_no_majors_line_without_majors(self):
+        self.assertEqual(ur.majors_work_line([], {}), "")
+
+    def majors(self, ns, minor=(), rank="", work=None):
+        f = self.d / "memo.md"
+        if not f.exists():
+            f.write_text(DRAFT7)
+        text = claims(*ns, work=work) + claims(*minor, severity="Minor")
+        return self.review({"gpt": text, "argon": text}, rank=rank)[0].read_text()
+
+    def test_a_severity_change_moves_the_item_and_keeps_the_old_id(self):
+        self.majors([1, 2], [3])
+        t = self.majors([1], [2, 3])
+        self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1"], ["B1", "B2"]))
+        self.assertRegex(t, r"### B2\. Claim 2 fails .*\(was A2\)")
+        self.assertIn("- Open items: 1 Major, 2 Minor.", t)
+        items = json.loads(ur.notes_map_file().read_text())[str(self.notes)]["items"]
+        self.assertEqual({k: v.get("closed") for k, v in items.items()}, {"A1": None, "B1": None, "B2": None})
+        t = self.majors([1, 4], [2, 3])  # A2 is not reused, and B2 is found again
+        self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1", "A3"], ["B1", "B2"]))
+        self.assertEqual(t.count("Claim 2 fails"), 1)
+        t = self.majors([1, 2, 4], [3])
+        self.assertRegex(t, r"### A4\. Claim 2 fails .*\(was A2, B2\)")
+
+    def test_a_closed_record_is_not_taken_by_an_item_that_names_its_id(self):
+        self.majors([1, 2], [3])
+        f = self.d / "memo.md"
+        f.write_text(f.read_text().replace("Copper conducts heat well.", "Copper conducts heat well in no case."))
+        t = self.majors([1], [3])  # A2 closes as applied
+        mine = "### B2. My own note (was A2)\n\nKeep this.\n\n"
+        self.notes.write_text(t.replace("## About", mine + "## About"))
+        self.majors([1], [3])
+        self.assertIn(mine.strip(), self.notes.read_text())
+
+    def test_an_id_a_moved_item_had_is_not_reused_when_the_map_is_lost(self):
+        self.majors([1, 2], [3])
+        t = self.majors([1], [2, 3])
+        ur.notes_map_file().unlink()
+        self.notes.write_text(re.sub(r"<!-- next ids.*-->\n", "", t))
+        t = self.majors([1, 4], [2, 3])
+        self.assertEqual(self.heads(t, "Major"), ["A1", "A3"])
+
+    def test_an_item_moved_by_hand_keeps_its_place_and_record(self):
+        t = self.majors([1, 2], [3])
+        c = re.search(r"### A2\..*?(?=## Minor)", t, re.S).group(0)
+        head, _, body = c.partition("\n")
+        t = t.replace(c, "").replace("## About", head.replace("A2.", "B2.") + " (was A2)\n" + body + "## About")
+        self.notes.write_text(t)
+        t = self.majors([1, 2], [3])
+        self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1"], ["B1", "B2"]))
+        self.assertEqual(t.count("Claim 2 fails"), 1)
+        f = self.d / "memo.md"
+        f.write_text(f.read_text().replace("Copper conducts heat well.", "Copper conducts heat well in no case."))
+        t = self.majors([1], [3])  # its record followed the move, so the applied change closes it
+        self.assertNotIn("### B2.", t)
+        self.assertIn("B2 (applied)", t)
+
+    def test_an_item_demoted_with_its_old_letter_is_counted_by_section_and_stays(self):
+        t = self.majors([1, 2], [3])
+        c = re.search(r"### A2\..*?(?=## Minor)", t, re.S).group(0)
+        self.notes.write_text(t.replace(c, "").replace("## About", c + "## About"))
+        t = self.majors([1, 2], [3])
+        self.assertEqual((self.heads(t, "Major"), self.heads(t, "Minor")), (["A1"], ["B1", "A2"]))
+        self.assertIn("- Open items: 1 Major, 2 Minor.", t)
+
+    def test_an_item_moved_into_major_by_hand_stays_as_a_sixth(self):
+        t = self.majors([1, 2, 3, 4, 5], [6])
+        c = re.search(r"### B1\..*?(?=## About)", t, re.S).group(0)
+        t = t.replace(c, "").replace("## Minor\n\n", "").replace("## About", c.replace("B1.", "A6.", 1) + "## About")
+        head = re.search(r"### A6\..*", t).group(0)
+        self.notes.write_text(t.replace(head, head + " (was B1)"))
+        for raised in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 7]):  # a Major not raised again still gives way
+            t = self.majors(raised, [6])
+            self.assertEqual(len(self.heads(t, "Major")), 6)
+            self.assertIn("A6", self.heads(t, "Major"))
+        self.assertRegex(t, r"Claim 5 fails .*\(was A5\)")
+        t = self.majors([1, 2, 3, 4, 7])  # it stays when not raised, too
+        self.assertIn("A6", self.heads(t, "Major"))
+
+    def test_majors_not_raised_again_give_way_past_five(self):
+        self.majors([1, 2, 3, 4, 5])
+        t = self.majors([1, 2, 3, 6, 7])
+        self.assertEqual(self.heads(t, "Major"), ["A1", "A2", "A3", "A6", "A7"])
+        self.assertEqual(len(self.heads(t, "Minor")), 2)
+        self.assertRegex(t, r"Claim 4 fails .*\(was A4\)")
+        self.assertRegex(t, r"Claim 5 fails .*\(was A5\)")
+        t = self.majors([1, 2, 3, 6, 7])  # stable on a further run
+        self.assertEqual(self.heads(t, "Major"), ["A1", "A2", "A3", "A6", "A7"])
+        self.assertEqual(len(self.heads(t, "Minor")), 2)
+
+    def test_a_math_code_block_fix_shows_rendered(self):
+        fix = "```markdown\n$$p = 1.$$\n$$p = 1. \\tag{1}$$\n```"
+        out = ur.rendered_fix(fix)
+        self.assertNotIn("```", out)
+        self.assertIn("🔴 **Now**\n\n$$p = 1.$$\n\n🟢 **Proposed**\n\n$$p = 1. \\tag{1}$$", out)
+        anchor = "```markdown\n[x](#a)\n[x](#b)\n```"
+        self.assertEqual(ur.rendered_fix(anchor), anchor)
+
+    def test_only_whole_line_equations_render(self):
+        for src in ("For $x > 0$, it holds.\nFor $x \\ge 0$, it holds.",  # prose with inline math
+                    "> $$p = 1.$$\n> $$p = 1. \\tag{1}$$",                # a quoted equation
+                    "See \\autoref{a}.\nSee \\autoref{b}."):             # a macro, no math
+            block = f"```markdown\n{src}\n```"
+            self.assertEqual(ur.rendered_fix(block), block)
+        self.assertIn("$$p = 1. \\tag{1}$$", ur.rendered_fix("```markdown\n$p = 1.$\n$p = 1. \\tag{1}$\n```"))
+
+    def test_every_math_block_in_a_fix_renders(self):
+        two = "```markdown\n$$a.$$\n$$a. \\tag{1}$$\n```\n\n```markdown\n$$b.$$\n$$b. \\tag{2}$$\n```"
+        out = ur.rendered_fix(two)
+        self.assertNotIn("```", out)
+        self.assertEqual(out.count("🔴 **Now**"), 2)
+
+    def test_a_rendered_pair_is_not_read_as_a_diff(self):
+        body = "problem: Number it.\n\n🔴 **Now**\n\n$$p = 1.$$\n\n🟢 **Proposed**\n\n$$p = 1. \\tag{1}$$"
+        old, why = ur.diff_parts(body)
+        self.assertIsNone(old)
+        self.assertIn("by hand", why)
+        self.assertFalse(ur.note_resolved({"fix": body.partition("\n\n")[2]}, "The proposed rule."))
+
+    def test_item_prints_the_stored_code_block_and_the_notes_show_it_rendered(self):
+        g = {"rep": {"title": "T", "quote": "", "body": "", "problem": "Number it.",
+                     "fix": "```markdown\n$$p.$$\n$$p. \\tag{1}$$\n```"}, "alts": [], "votes": {}}
+        with mock.patch.object(ur, "problem_of", lambda r: r["problem"]), \
+                mock.patch.object(ur, "fix_of", lambda r: r["fix"]):
+            self.assertIn("```markdown", ur.finding_md(g, {}, ruling=False, render=False))
+            self.assertNotIn("```", ur.finding_md(g, {}, ruling=False))
+
+    DRAFT_TABLE = "Intro.\n\n| Name | Value |\n|---|---|\n| Alpha | One two three four. |\n| Beta | a \\| b |\n"
+
+    def test_a_table_row_edit_shows_under_the_draft_header(self):
+        fix = "```markdown\n| Alpha | One two three four. |\n| Alpha | One two {{slot}} four. |\n```"
+        out = ur.rendered_fix(fix, self.DRAFT_TABLE)
+        self.assertNotIn("```", out)
+        self.assertEqual(out, "| Name | Value |\n|---|---|\n| Alpha | One two ~~three~~ 🟢 **{{slot}}** four. |")
+
+    def test_a_table_row_not_in_the_draft_gets_a_blank_header(self):
+        out = ur.rendered_fix("```markdown\n| A | x y z |\n| A | x y w |\n```")
+        self.assertTrue(out.startswith("| | |\n|---|---|\n| A | x y ~~z~~ 🟢 **w** |"))
+
+    def test_an_escaped_pipe_stays_in_its_cell(self):
+        fix = "```markdown\n| Beta | a \\| b |\n| Beta | a \\| c |\n```"
+        self.assertIn("| Beta | a \\| ~~b~~ 🟢 **c** |", ur.rendered_fix(fix, self.DRAFT_TABLE))
+
+    def test_a_rewritten_cell_is_struck_whole(self):
+        self.assertEqual(ur.cell_diff("one two three", "four five six"), "~~one two three~~ 🟢 **four five six**")
+
+    def test_a_table_row_edit_in_a_nitpick_bullet_is_one_line(self):
+        fix = "```markdown\n| Alpha | One two three four. |\n| Alpha | One two {{slot}} four. |\n```"
+        out = ur.rendered_fix(fix, self.DRAFT_TABLE, inline=True)
+        self.assertEqual(out, "*Value*: One two ~~three~~ 🟢 **{{slot}}** four.")
+
+    def test_item_keeps_a_table_row_edit_as_stored(self):
+        g = {"rep": {"title": "T", "quote": "", "body": "", "problem": "P.",
+                     "fix": "```markdown\n| A | x |\n| A | y |\n```"}, "alts": [], "votes": {}}
+        with mock.patch.object(ur, "problem_of", lambda r: r["problem"]), \
+                mock.patch.object(ur, "fix_of", lambda r: r["fix"]):
+            self.assertIn("```markdown\n| A | x |", ur.finding_md(g, {}, ruling=False, render=False))
+
+    def test_new_ids_read_in_draft_order(self):
+        path, _ = self.review({"gpt": WATER + GRASS, "argon": SKY()})
+        t = path.read_text()
+        self.assertLess(t.index("B1. Sky"), t.index("B2. Grass"))
+        self.assertLess(t.index("B2. Grass"), t.index("B3. Water"))
+
+    def test_rereview_keeps_annotations_refreshes_lines_and_closes_applied_items(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        t = self.notes.read_text()
+        t = t.replace("Water is ~~dry~~ 🟢 **wet**.\n", "Water is ~~dry~~ 🟢 **wet**.\n\nAuthor: check the source first.\n")
+        self.notes.write_text(t)
+        f = self.d / "memo.md"
+        # The author applies the sky fix and adds two lines at the top, so Water moves down.
+        f.write_text("# Intro\n\nNew line.\n\nThe sky is blue today.\n\nGrass grows slowly.\n\nWater is dry.\n")
+        path, _ = self.review({"gpt": WATER, "argon": GRASS})
+        t = path.read_text()
+        self.assertNotIn("Sky color is wrong", t.split("## About")[0])
+        self.assertIn("Author: check the source first.", t)
+        self.assertIn("### B2. Water is not dry", t)
+        self.assertIn("memo.md, line 9*", t)
+        self.assertIn("### B3. Grass speed unsupported", t)  # next free id, never B1 again
+        self.assertLess(t.index("B2. Water"), t.index("B3. Grass"))  # added later, so last in its set
+        self.assertIn("Closed this round: B1 (applied)", t)
+        self.assertTrue(any(d["decision"] == "applied" and d["title"] == "Sky color is wrong"
+                            for d in ur.load_decisions().get(str(f), [])))
+
+    def test_an_item_not_raised_again_stays_and_is_marked(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        path, _ = self.review({"gpt": WATER, "argon": GRASS})
+        t = path.read_text()
+        self.assertIn("### B1. Sky color is wrong", t)
+        self.assertIn(ur.NOT_RAISED, t.split("### B1.")[1].split("###")[0])
+        path, _ = self.review({"gpt": SKY(), "argon": WATER})  # raised again: the mark goes
+        self.assertNotIn(ur.NOT_RAISED, path.read_text().split("### B1.")[1].split("###")[0])
+
+    def test_an_old_ruling_line_goes_when_the_item_is_raised_again(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        old = "*Argon disagreed with the fix. Claude Opus keeps it: The sky is blue.*"
+        mine = "*The fixes differ in wording, but keep the original.*"
+        t = self.notes.read_text()
+        head = t.index("### B1.")
+        end = t.index("\n### ", head + 1)
+        self.notes.write_text(t[:end] + f"\n\n{old}\n\n{mine}" + t[end:])
+        path, _ = self.review({"gpt": SKY(), "argon": WATER})
+        item = path.read_text().split("### B1.")[1].split("###")[0]
+        self.assertNotIn(old, item)
+        self.assertIn(mine, item)
+
+    def test_an_old_ruling_line_goes_from_an_item_not_raised_again(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        old = "*The fixes differ. Claude Opus prefers Fix a: shorter.*"
+        t = self.notes.read_text()
+        end = t.index("\n### ", t.index("### B1.") + 1)
+        self.notes.write_text(t[:end] + f"\n\n{old}" + t[end:])
+        path, _ = self.review({"gpt": WATER, "argon": GRASS})
+        item = path.read_text().split("### B1.")[1].split("###")[0]
+        self.assertIn(ur.NOT_RAISED, item)
+        self.assertNotIn(old, item)
+
+    def test_a_problem_that_names_the_labels_still_applies(self):
+        body = "problem: Use 🔴 **Now** and 🟢 **Proposed** labels.\n\nThe sky is ~~green~~ 🟢 **blue**."
+        self.assertEqual(ur.diff_parts(body), ("The sky is green.", "The sky is blue."))
+
+    def test_a_hand_edited_heading_is_left_as_written(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        t = self.notes.read_text().replace("### B2. Water is not dry", "### Water, my note")
+        self.notes.write_text(t)
+        path, _ = self.review({"gpt": SKY(), "argon": WATER})
+        t = path.read_text()
+        self.assertIn("### Water, my note", t)
+        self.assertEqual(t.count("Water is not dry"), 0)  # not re-added under a new id either
+        self.assertIn("heading not in the", t)
+
+    def test_notes_for_a_second_draft_in_the_folder_get_their_own_file(self):
+        self.review({"gpt": SKY(), "argon": WATER})
+        other = self.d / "other.md"
+        other.write_text("x")
+        self.assertEqual(ur.notes_path(other), self.d / "notes" / "review-other.md")
+        self.assertEqual(ur.notes_path(self.d / "memo.md"), self.notes)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FIXTURE_FIGURES = REPO / "tests" / "fixtures" / "figures"
+
+
+class FigureTests(unittest.TestCase):
+    """The figure pass: finding figures, preparing their images, calling models
+    with them, and reporting what was reviewed."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(ur.FIGURES.clear)
+        self.addCleanup(ur.FIGURE_STATUS.clear)
+
+    def test_finds_each_image_with_its_caption_and_citing_sentences(self):
+        draft = FIXTURE_FIGURES / "draft.md"
+        figs = ur.find_figures(draft, draft.read_text())
+        self.assertEqual([f["label"] for f in figs], ["Figure 1", "Figure 2"])
+        self.assertTrue(figs[0]["caption"].startswith("**Figure 1. Cross-disorder"))
+        self.assertEqual(figs[0]["line"], 7)
+        self.assertEqual(Path(figs[1]["image"]).name, "figure2.png")
+        self.assertEqual([n for n, _ in figs[0]["cites"]], [3])
+        self.assertIn("highest regional disease load", figs[1]["cites"][0][1])  # cited as "Fig. 2"
+
+    def test_pandoc_line_breaks_and_html_images_still_pair_with_captions(self):
+        (self.tmp / "media").mkdir()
+        (self.tmp / "media" / "a.png").write_bytes(b"png")
+        text = ('Intro.\n\n<img src="./media/a.png" style="width:6in" />\\\n\\\n'
+                "Figure 4. Support cells differ by layer.\n")
+        figs = ur.find_figures(self.tmp / "d.md", text)
+        self.assertEqual([(f["label"], f["line"]) for f in figs], [("Figure 4", 5)])
+
+    def test_caption_above_the_image_and_unlabeled_images(self):
+        for name in ("a.png", "b.png"):
+            (self.tmp / name).write_bytes(b"png")
+        text = "Supplementary Figure S2. Counts per dataset.\n\n![](a.png)\n\nText.\n\n![](b.png)\n\n## Next\n"
+        figs = ur.find_figures(self.tmp / "d.md", text)
+        self.assertEqual([f["label"] for f in figs], ["Figure S2", "Image 2"])
+        self.assertEqual(figs[1]["caption"], "")
+
+    def test_web_images_and_missing_files_are_skipped(self):
+        text = "![](https://example.org/x.png)\n\n![](missing.png)\n"
+        self.assertEqual(ur.find_figures(self.tmp / "d.md", text), [])
+
+    def test_citations_cover_lists_ranges_and_supplements(self):
+        lines = ["See Figures S5 & S6 for layers.", "Overlap was minimal (Figure 6c, 7c).",
+                 "Fig. 1d–e shows it. Unrelated sentence.", "Supplementary Figure S3 and S4 list genes."]
+        cites = ur.figure_cites(lines, set())
+        self.assertEqual(sorted(cites), ["Figure 1", "Figure 6", "Figure 7", "Figure S3", "Figure S4",
+                                         "Figure S5", "Figure S6"])
+        self.assertEqual(cites["Figure 1"], [(3, "Fig. 1d–e shows it.")])
+
+    def test_numeric_figure_ranges_cite_every_figure_in_them(self):
+        cites = ur.figure_cites(["As Figs. 1–3 show.", "See Figures S2-S4.", "Fig. 9-12a holds."], set())
+        self.assertEqual(sorted(cites), ["Figure 1", "Figure 10", "Figure 11", "Figure 12", "Figure 2",
+                                         "Figure 3", "Figure 9", "Figure S2", "Figure S3", "Figure S4"])
+        self.assertEqual(ur.cited_numbers("4–S2"), ["4", "S2"])  # mixed main and supplement: not a range
+
+    def test_image_paths_with_spaces_and_single_quotes(self):
+        (self.tmp / "figure 1.png").write_bytes(b"png")
+        (self.tmp / "figure 2.png").write_bytes(b"png")
+        text = ("![](<figure 1.png>)\n\nFigure 1. One.\n\n<img src='figure 2.png' />\n\nFigure 2. Two.\n")
+        figs = ur.find_figures(self.tmp / "d.md", text)
+        self.assertEqual([(f["label"], Path(f["image"]).name) for f in figs],
+                         [("Figure 1", "figure 1.png"), ("Figure 2", "figure 2.png")])
+
+    def test_same_numbered_figures_in_two_files_are_both_kept(self):
+        for d in ("a", "b"):
+            (self.tmp / d).mkdir()
+            (self.tmp / d / "f.png").write_bytes(b"png")
+            (self.tmp / d / "draft.md").write_text("![](f.png)\n\nFigure 1. Cap.\n")
+        with mock.patch.object(ur, "prepare_figure", lambda src, dst: [str(dst)]):
+            ur.collect_figures([self.tmp / "a" / "draft.md", self.tmp / "b" / "draft.md"], self.tmp / "out")
+        self.assertEqual(list(ur.FIGURES), ["Figure 1", "Figure 1 (draft.md)"])
+
+    def test_parse_findings_keeps_the_figure_line(self):
+        reply = ("=== FINDING\nseverity: Major\nkind: evidence\nform: edit\ntitle: Panels repeat\n"
+                 "quote: Kendall correlation of disease gene modules\nfigure: Figure 1\n---\n"
+                 "problem: Panels a and b show the same matrix.\n\n~~a~~ 🟢 **b**\n")
+        f = ur.parse_findings(reply)[0]
+        self.assertEqual(f["figure"], "Figure 1")
+        self.assertNotIn("figure", ur.parse_findings(REVIEW)[0])
+
+    def test_figure_prompt_lists_files_and_asks_for_the_figure_line(self):
+        ur.FIGURES["Figure 1"] = {"label": "Figure 1", "image": "x", "caption": "Figure 1. A.", "line": 7,
+                                  "cites": [(3, "See Figure 1.")], "files": ["/f/fig-01.png", "/f/fig-01-tile1.png"]}
+        p = ur.review_prompt("the draft", "", "", figures=ur.figure_block(["Figure 1"]))
+        self.assertTrue(p.startswith("Review the figures of the draft below."))
+        self.assertIn("figure: <the label of the figure", p)
+        self.assertIn("Figure 1: image /f/fig-01.png; tiles /f/fig-01-tile1.png", p)
+        self.assertIn("cited at line 3: See Figure 1.", p)
+        self.assertNotIn("figure: <", ur.review_prompt("the draft", "", ""))
+
+    def test_figure_of_falls_back_to_the_quote(self):
+        ur.FIGURES["Figure 2"] = {"label": "Figure 2", "caption": "Figure 2. Mean load.", "cites": [], "files": ["a"]}
+        self.assertEqual(ur.figure_of({"figure": "Fig. 2"}), "Figure 2")
+        self.assertEqual(ur.figure_of({"quote": "Mean load."}), "Figure 2")
+        self.assertEqual(ur.figure_of({"quote": "elsewhere"}), "")
+
+    def run_call(self, harness, images):
+        seen = {}
+
+        def fake(cmd, **kw):
+            seen["cmd"] = cmd
+            return SimpleNamespace(returncode=0, stdout="fine")
+        out = self.tmp / "out.md"
+        out.write_text("fine")  # codex writes its own output file
+        with mock.patch.object(ur.subprocess, "run", fake), \
+                mock.patch.dict(ur.PANELISTS, {"m": (harness, "model-x", "M")}):
+            ur.call_once("m", "prompt", out, self.tmp, False, images)
+        return seen["cmd"]
+
+    def test_each_harness_gets_the_images(self):
+        imgs = [str(self.tmp / "figures" / "fig-01.png"), str(self.tmp / "figures" / "fig-01-tile1.png")]
+        codex = self.run_call("codex", imgs)
+        self.assertIn(f"--image={imgs[0]}", codex)
+        self.assertLess(codex.index(f"--image={imgs[1]}"), codex.index("-o"))  # the prompt is not read as an image
+        claude = self.run_call("claude", imgs)
+        self.assertEqual(claude[claude.index("--tools") + 1], "Read")
+        self.assertEqual(claude[claude.index("--add-dir") + 1], str(self.tmp / "figures"))
+        self.assertIn('model_reasoning_effort="medium"', codex)  # images raise low effort
+        self.assertIn('model_reasoning_effort="low"', self.run_call("codex", None))
+        with mock.patch.dict(ur.EFFORT, {"m": "high"}):
+            self.assertIn('model_reasoning_effort="high"', self.run_call("codex", imgs))
+        cursor = self.run_call("cursor", imgs)
+        self.assertEqual(cursor[cursor.index("--workspace") + 1], str(self.tmp / "figures"))
+        self.assertNotIn("--add-dir", self.run_call("claude", None))
+        agy = self.run_call("agy", imgs)  # Gemini stays on agy, never cursor-agent
+        self.assertEqual(agy[agy.index("--add-dir") + 1], str(self.tmp / "figures"))
+        self.assertNotIn("read_file(*)", agy[agy.index("--settings") + 1])
+        plain = self.run_call("agy", None)
+        self.assertNotIn("--add-dir", plain)
+        self.assertIn("read_file(*)", plain[plain.index("--settings") + 1])
+
+    @unittest.skipUnless(shutil.which("sips"), "sips is macOS only")
+    def test_large_images_get_tiles_and_small_ones_do_not(self):
+        out = self.tmp / "out"
+        ur.collect_figures([FIXTURE_FIGURES / "draft.md"], out)
+        self.assertEqual(list(ur.FIGURES), ["Figure 1", "Figure 2"])
+        self.assertEqual(len(ur.FIGURES["Figure 1"]["files"]), 1)  # 1000 px: under the tile size
+        with mock.patch.object(ur, "FIG_TILE_PX", 800):
+            files = ur.prepare_figure(FIXTURE_FIGURES / "figure1.png", out / "big.png")
+        self.assertEqual(len(files), 5)
+        self.assertEqual(ur.image_size(files[1]), (550, 275))
+
+    def test_figure_review_batches_figures_and_records_failures(self):
+        for k in range(1, 6):
+            ur.FIGURES[f"Figure {k}"] = {"label": f"Figure {k}", "caption": f"Figure {k}. Cap {k}.", "cites": [],
+                                         "line": k, "files": [f"/f/fig-0{k}.png"]}
+        calls = []
+        reply = ("=== FINDING\nseverity: Minor\nkind: evidence\nform: edit\ntitle: T\nquote: Cap 5.\n---\n"
+                 "problem: P.\n\n~~Cap~~ 🟢 **Caption**\n")
+
+        def fake_call(m, prompt, out, workdir, web=False, stage="", images=None):
+            calls.append((prompt, images))
+            return reply if "Figure 5" in prompt else None
+        with mock.patch.object(ur, "call", fake_call):
+            fs = ur.figure_review("gpt", lambda labels: "\n".join(labels), self.tmp, self.tmp)
+        self.assertEqual([len(i) for _, i in calls], [1] * 5)  # one figure per call
+        self.assertEqual([f["figure"] for f in fs], ["Figure 5"])  # found from the quote
+        self.assertEqual(ur.FIGURE_STATUS["gpt"], 1)
+        with mock.patch.object(ur, "call", lambda *a, **k: None):
+            self.assertEqual(ur.figure_review("argon", lambda labels: "", self.tmp, self.tmp), [])
+        self.assertIsNone(ur.FIGURE_STATUS["argon"])
+
+    def test_reports_who_reviewed_the_figures(self):
+        r = {"labels": {"gpt": "GPT", "argon": "Argon"},
+             "figures": {"reviewed": 23, "left_out": 0, "by": {"gpt": 23, "argon": None}}}
+        self.assertEqual(ur.figures_line(r), "Figures: 23 reviewed with their images by GPT. Argon could not review them.")
+        r["figures"]["by"] = {"gpt": 23, "argon": 19}
+        self.assertEqual(ur.figures_line(r), "Figures: 23 reviewed with their images by GPT and Argon"
+                                             " (in part: Argon 19 of 23).")
+        self.assertEqual(ur.figures_line({"figures": {"reviewed": 0}}), "")
+        draft = FIXTURE_FIGURES / "draft.md"
+        self.assertIn("the images the draft links to",
+                      ur.not_assessed({"files": [str(draft)], "verify": True}))
+        self.assertNotIn("images", ur.not_assessed({"files": [str(draft)], "verify": True,
+                                                    "figures": {"reviewed": 2, "by": {"gpt": 2}}}))
+
+    def test_a_failure_repeated_across_figure_calls_is_recorded_once(self):
+        with mock.patch.object(ur, "FAILURES", []):
+            for _ in range(3):
+                ur.fail("figures", "argon", "usage limit")
+            ur.fail("vote", "argon", "usage limit")
+            self.assertEqual([f["stage"] for f in ur.FAILURES], ["figures", "vote"])

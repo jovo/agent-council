@@ -6,13 +6,14 @@
  *
  * Vocabulary (the complete list; do not add deck- or slide-specific classes):
  *   Slide layouts (_class):  (none) · cover · divider · full
- *   Slide modifiers:         center · invert (light palette; set `class: invert` in
- *                            front matter for a whole light deck)
+ *   Slide modifiers:         center · contrast (a table whose last column is the
+ *                            focal case) · invert (light palette; set `class: invert`
+ *                            in front matter for a whole light deck)
  *   Components:              cols · contrast · rows-2 · flow
  *
  * Classless conventions:
  *   # h1                       slide title; the body flows beneath it
- *   # <span>A</span> <span>B</span>   paired column titles over a contrast
+ *   # <span>A</span> <span>B</span>   column titles over a contrast
  *   <figure>                   at slide level, fills the remaining height
  *   *x* italic · **x** bold · ***x*** highlight (accent colour)
  *   > sentence                 the slide's takeaway (bold, pinned to the bottom)
@@ -25,9 +26,9 @@
  * Paths in url() resolve from the rendered deck.html, i.e. decks/<deck>/.
  */
 
-/* Status symbols for tables: ● yes, ◐ partly, ○ no. A tiny colour font
-   (built by fonts/build-symbols.py) draws only these three characters, in
-   green, orange and red; all other text falls through to New Computer Modern. */
+/* Status symbols: ● yes, ◐ partly, ○ no in tables, ✓ yes and ✗ no as list
+   markers. A tiny colour font (built by fonts/build-symbols.py) draws only
+   these five characters, in green, orange and red; all other text falls through to New Computer Modern. */
 /* New Computer Modern (GUST Font License, fonts/LICENSE-NewCM.txt): Sans Bold
    titles, Book body. The same family as the PDF house style. */
 @font-face {
@@ -68,7 +69,7 @@
 @font-face {
   font-family: 'Base Symbols';
   src: url('../theme/fonts/base-symbols.ttf') format('truetype');
-  unicode-range: U+25CB, U+25CF, U+25D0;
+  unicode-range: U+25CB, U+25CF, U+25D0, U+2713, U+2717;
 }
 
 :root {
@@ -91,7 +92,8 @@
   /* type scale (repo CLAUDE.md) */
   --font: 'Base Symbols', 'NewCM Body', serif; /* reading text */
   --font-title: 'NewCM Title', serif; /* headings: #, ##, ### */
-  --type-title: 45px;     /* every h1: slide, cover, divider */
+  --type-title: 45px;     /* every h1: slide, divider, cover over a picture */
+  --type-cover: 60px;     /* h1 on a text cover */
   --type-body: 28px;      /* body text; bold for headings, claims, takeaways */
   --type-small: 22px;     /* grey: labels, captions, tables, explanations, sources */
   --bold: 700;            /* the only bold weight */
@@ -163,6 +165,15 @@ section.full a[href]::after { content: none; }
 mark { padding: 0; background: none; color: var(--accent); font-weight: var(--bold); } /* same as ***word*** */
 ul, ol { padding-left: 1.1em; }
 li + li { margin-top: var(--stack-list); }
+/* Nested numbered lists letter like a word processor: 1, then a, then i. */
+/* A nested list sits one list step below its parent item, like any other item. */
+li > :is(ul, ol) { margin-top: var(--stack-list); }
+ol ol { list-style-type: lower-alpha; }
+ol ol ol { list-style-type: lower-roman; }
+/* Inline code (`text`): a quiet aside such as a pseudocode comment, in grey
+   monospace at the small size. Monospace letters are wide and tall, so at
+   22px they match the height of 28px body text rather than outsize it. */
+code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: var(--type-small); color: var(--muted); background: none; }
 
 /* Page numbers, when a deck sets `paginate: true`. */
 section[data-marpit-pagination]::after {
@@ -218,6 +229,18 @@ section.cover, section.divider { background: var(--glow); }
 
 section.cover { justify-content: flex-end; gap: var(--stack-cell); padding: 0 var(--s5) var(--s5); }
 section.cover p { color: var(--muted); font-size: var(--type-small); }
+/* A text cover centres a larger title. A cover with a background picture
+   keeps the title in the bottom left, over the image. */
+section.cover:not([data-marpit-advanced-background]) {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding: var(--s5);
+}
+section.cover:not([data-marpit-advanced-background]) > h1 {
+  font-size: var(--type-cover);
+  line-height: 1.05;
+}
 
 section.divider { justify-content: center; padding: 0 var(--s6); }
 
@@ -232,6 +255,9 @@ section.full > :is(h1, p) {
   text-shadow: 0 2px 14px rgba(0, 0, 0, .75);
 }
 section.full > footer { position: absolute; left: var(--s5); bottom: var(--s2); text-shadow: 0 1px 8px rgba(0, 0, 0, .75); }
+/* In PDF export, Chrome rasterizes blurred text shadows into a box that
+   macOS Preview draws as a solid black rectangle; drop them in print. */
+@media print { section.full > :is(h1, p, footer) { text-shadow: none; } }
 
 /* Centre the body on the whole slide: title pinned top, takeaway pinned bottom. */
 section.center { justify-content: center; align-items: center; text-align: center; }
@@ -281,14 +307,32 @@ section > .cols:has(> figure) { flex: 1 1 0; min-height: 0; }
 .cols > figure > img { flex: 1 1 0; width: 100%; min-height: 0; max-height: 100%; object-fit: contain; }
 .cols > figure > :is(h2, h3) { align-self: stretch; }
 
-/* Flow: an arrow between consecutive columns, for steps in a process. */
+/* Flow: an arrow between consecutive columns, for steps in a process. The
+   gap is wider than other columns' so the arrow clears the text on both
+   sides, and the arrow is centred on the cell's height so it lines up with
+   a one-line cell's text. */
+.cols.flow { column-gap: var(--s4); }
 .cols.flow > * { position: relative; }
 .cols.flow > * + *::before {
   content: '→';
   position: absolute;
-  top: 40%;
-  left: calc(-1 * var(--s3));
-  width: var(--s3);
+  top: 50%;
+  transform: translateY(-50%);
+  left: calc(-1 * var(--s4));
+  width: var(--s4);
+  text-align: center;
+  color: var(--muted);
+}
+/* In a cell with an image, the arrow sits at the image's vertical centre. */
+.cols.flow > * > p:has(> img) { position: relative; }
+.cols.flow > * + *:has(> p > img)::before { content: none; }
+.cols.flow > * + * > p:has(> img)::before {
+  content: '→';
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  left: calc(-1 * var(--s4));
+  width: var(--s4);
   text-align: center;
   color: var(--muted);
 }
@@ -299,21 +343,32 @@ section > .cols:has(> figure) { flex: 1 1 0; min-height: 0; }
 .cols.rows-2:has(> :nth-child(7)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .cols.rows-2 > div { margin-bottom: var(--stack-slide); }  /* subgrid rows can't use row-gap */
 
-/* Binary contrast: neutral baseline left, focal case right. List items are
+/* Contrast: neutral baseline(s) left, focal case in the last column. List items are
    rows of the cell grid (the list itself drops out), so rows align across
    columns. A paragraph after the list is the verdict, pinned to the bottom. */
 /* A contrast that ends the slide body fills the remaining height. */
 section > .cols.contrast:is(:last-child, :has(+ blockquote)) { flex: 1 1 0; min-height: 0; }
 .cols.contrast { column-gap: 0; }
 .cols.contrast > * { padding: var(--s3) var(--cell-x); }
-.cols.contrast > * + * { border-left: 1px solid var(--rule); background: var(--tint); }
-.cols.contrast > * + * > span:first-child { color: var(--accent); }
+.cols.contrast > :last-child:not(:first-child) { border-left: 1px solid var(--rule); background: var(--tint); }
+.cols.contrast > :last-child:not(:first-child) > span:first-child { color: var(--accent); }
 .cols.contrast ul { display: contents; list-style: none; }
 .cols.contrast li { margin: 0; padding: var(--stack-cell) 0; }
+/* A column title gets the items' bottom padding, so the gap below it matches
+   the gap between items. */
+.cols.contrast > div > :is(h2, h3) { padding-bottom: var(--stack-cell); }
 .cols.contrast > div > ul ~ p:last-child { grid-row-end: -1; align-self: end; font-weight: var(--bold); }
 
-/* A title made of two spans is a pair of column titles over a contrast. */
-section > h1:has(> span + span) { display: grid; grid-template-columns: 1fr 1fr; }
+/* The block after a slide title sits a step further away (--s4, 48px, not
+   --stack-slide), so the title reads as a heading over the body rather than
+   as its first line. Contrast titles stay tight to their columns, and cover,
+   divider, full and center slides keep their own layouts. */
+section:not(.cover, .divider, .full, .center) > h1:not(:has(> span + span)) + * {
+  margin-top: calc(var(--s4) - var(--stack-slide));
+}
+
+/* A title made of two or more spans holds the column titles over a contrast. */
+section > h1:has(> span + span) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 section > h1:has(> span + span) > span { padding: 0 var(--cell-x); }
 
 /* Bottom of the slide: the takeaway (a Markdown blockquote, `> ...`) is the
@@ -342,6 +397,9 @@ section > blockquote { margin-top: auto; }
 /* Reference lists: a list item that ends with a link is a citation
    (`- De Silva et al. (2023). [Title](url)`), set in small grey text. */
 li:has(> a:last-child) { color: var(--muted); font-size: var(--type-small); }
+/* A slide whose body is only a reference list (title, then the list) sets it
+   at body size in white, so it reads from the back of the room. */
+section > h1 + ul:last-of-type > li:has(> a:last-child) { color: var(--ink); font-size: var(--type-body); }
 
 /* ---------- tables ---------- */
 
@@ -351,7 +409,21 @@ table { width: 100%; border-collapse: collapse; font-size: var(--type-small); li
 th, td { padding: var(--s1) var(--s2) var(--s1) 0; border: 0; background: none !important; text-align: left; vertical-align: middle; }
 td, tbody th { color: var(--muted); }
 thead th { color: var(--muted); font-weight: var(--bold); }
-/* Bold in a table cell marks the value that matters: white, not grey. */
-td strong { color: var(--ink); }
+/* Bold in a table cell marks the value that matters: white, not grey.
+   ***word*** (bold inside italic) keeps the accent. */
+td strong:not(em strong) { color: var(--ink); }
 tbody th { font-weight: var(--bold); }
+/* A `contrast` slide holds a table that contrasts its columns: values in
+   white body text, labels and headers small and grey, and the last column, the
+   focal case, divided like the last cell of a `cols contrast` and tinted with
+   a flat accent wash (each cell would restart the --tint gradient). */
+section.contrast table { font-size: var(--type-body); }
+section.contrast td { color: var(--ink); }
+section.contrast :is(th, td:first-child) { font-size: var(--type-small); color: var(--muted); font-weight: var(--bold); }
+section.contrast :is(th, td) { padding: var(--stack-cell) var(--cell-x); }
+section.contrast :is(th, td):first-child { padding-left: 0; }
+section.contrast :is(th, td):last-child:not(:first-child) {
+  border-left: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--accent) 7%, transparent) !important;
+}
 

@@ -40,13 +40,17 @@ Edit the theme there, not through a copy. A change to the theme changes every de
    - source line: `<!-- _footer: Source: … -->`
    - figure: `![alt](file.svg)` on its own line (several lines = several
      figures)
-   - equation: `![alt](assets/equations/x.svg)`
+   - equation: LaTeX, `$…$` inline or `$$…$$` on lines of its own
    - image beside text: `cols` with a text cell and a `<figure>` image cell
    - two images: `![bg left:60% contain](a.jpg)` then `![bg contain](b.jpg)`
    - anything table-shaped: a pipe table; yes / partly / no as `●` `◐` `○`
+   - yes / no points: one paragraph per point, starting with `✓` or `✗`
    - full-slide media with a link: `_class: full`, `![bg](…)`,
      `[Play · 2:10](url)`
-   - numbered steps: `1.` `2.` `3.`
+   - numbered steps: `1.` `2.` `3.`, with a nested numbered list lettered
+     (a, b, c) and one level deeper in roman numerals
+   - a quiet aside, such as a pseudocode comment: inline code, `` `# comment` ``,
+     drawn in grey monospace
 
    HTML is allowed only for what Markdown cannot express: the `cols` /
    `contrast` wrappers, a `<span>` label inside them, a `<figure>` that is a
@@ -56,7 +60,7 @@ Edit the theme there, not through a copy. A change to the theme changes every de
    reach for any other tag, stop and find the Markdown form, or ask.
 
 2. **`theme/base.css` is finished design. Keep it simple.** Every deck uses
-   it unchanged. It has three sizes, two fonts, one bold, three stack
+   it unchanged. It has three sizes, two fonts (plus monospace for inline code), one bold, three stack
    spacings, and four components (`cols`, `contrast`, `rows-2`, `flow`). When a new
    deck needs something, solve it in this order: existing Markdown form →
    existing component → change the content or the asset (crop the image,
@@ -96,15 +100,21 @@ deck-specific classes.
   `divider`, `full` (full-bleed image or video; use Marp `![bg](...)` for
   images).
 - Slide modifiers: `center` (centres the body on the slide; the title stays at
-  the top and any takeaway and footer at the bottom), `invert` (light
+  the top and any takeaway and footer at the bottom), `contrast` (a table
+  whose last column is the focal case; see Design schematic: contrasts),
+  `invert` (light
   palette; put `class: invert` in the front matter for a whole light deck).
+  New decks are dark: leave out `class: invert` unless the user asks for a
+  light deck.
 - Components: `cols` (equal columns, one per child; a leading `<span>` in a
   cell is its label), `contrast`, `rows-2` and `flow` (modifiers on `cols`;
-  `flow` draws an arrow between consecutive columns, for process steps).
+  `flow` draws an arrow between consecutive columns, for process steps,
+  centred on the image when a cell has one).
 
 Native Marp features replace classes where they can:
 
-- Takeaway: a Markdown blockquote, `> One bold line.` It renders as a centred
+- Takeaway (only when the user asks for one; by default the title is the
+  takeaway): a Markdown blockquote, `> One bold line.` It renders as a centred
   band (accent left border, light accent fill) at the same height on every
   slide, just above the reserved footer line. The band always wraps its full
   text; `npm run check` flags a takeaway that runs to a second line.
@@ -118,14 +128,20 @@ Native Marp features replace classes where they can:
 - References: author-date, the standard short form (APA / Chicago author-date):
   `- De Silva et al. (2023). [Title](url)`. First author, `et al.` for more
   than one, year in parentheses and a full stop, then the linked title. A list item that ends
-  with a link renders as a citation in small grey text.
+  with a link renders as a citation in small grey text. On a slide whose
+  body is only that list, such as a references slide, it renders at body
+  size in white.
 - Tables: anything shaped like a table (rows × attributes, a capability
   matrix, a component list, an evolution timeline) is a Markdown pipe table,
-  never HTML or `cols`. Tables render with no fill and no lines, left-aligned;
-  use `:---:` only for columns that should be centred (e.g. ● ◐ ○) and `--:`
-  for numbers. For yes / partly / no, type `●` `◐` `○`: the theme draws them
+  never HTML or `cols`. Tables render with no fill and no lines, left-aligned.
+  Write each separator cell as three hyphens, `| --- |`, with no padding and
+  no spaces used to line the columns up. Use `:---:` only for columns that
+  should be centred (e.g. ● ◐ ○) and `--:` for numbers. For yes / partly / no, type `●` `◐` `○`: the theme draws them
   as green, orange and red circles. For other values, write words; bold marks
   the value that matters and renders white.
+- Yes / no points outside a table: write each point as its own paragraph
+  starting with `✓` (green) or `✗` (red), for example `✓ Reuse SL code`. Use
+  paragraphs, not a list, so no bullet sits before the mark.
 - Source line: `<!-- _footer: Source: Lazer et al., 2014 -->` on the slide. It
   sits in a line reserved at the bottom of every content slide, below the
   takeaway.
@@ -143,8 +159,7 @@ Markdown images on their own lines (`![alt text](file.svg)`, one per line,
 with a blank line before and after); it fills the remaining height. Use an
 HTML `<figure>` only when it needs a caption or heading, or as a cell of
 `cols`. `***word***` carries the accent colour.
-SVGs in `assets/equations/` are exported at body size and shrink to fit
-their column. Write Markdown
+Write Markdown
 inside `cols` cells, leaving a blank line after the opening `<div>` and before
 the closing one.
 In a `cols` cell, use `### Title` for a column title over ordinary text, and
@@ -186,20 +201,31 @@ slide (see Content rules). A takeaway is a `>` blockquote, not a footer.
 
 ## Mathematical notation
 
-Every mathematical expression in a deck must be authored in LaTex and rendered
-as a local vector asset. This includes displayed equations, inline symbols,
-subscripts and superscripts, probability laws, operators, sets, and formal
-function signatures. Do not substitute Unicode math, HTML subscripts, or a
-text font for LaTex merely because the expression is short. Keep the `.tex`
-source beside the generated SVG in the deck's `assets/equations/` directory.
-Export every equation at body-text size so the SVG needs no CSS scaling:
-compile the 10pt `standalone` source and convert with `dvisvgm --zoom=2.1`.
-The theme shrinks wide equations to fit their column and scales equations in
-captions and footers down to small size. Equation colour is baked into the
-SVG: a deck with `class: invert` exports equations in dark ink.
+Every mathematical expression in a deck is LaTeX written in `deck.md`, so
+it can be edited in place: `$…$` inline, and `$$…$$` on lines of its own for
+a display equation. Marp renders it as vector SVG with MathJax. This includes
+displayed equations, inline symbols, subscripts and superscripts, probability
+laws, operators, sets, and formal function signatures. Do not substitute
+Unicode math, HTML subscripts, or a text font for LaTeX merely because the
+expression is short.
+
+Math takes the size and colour of the text around it. Display equations are
+centred at body size. Inline math in an ordinary table or caption is small and grey
+like its text. Colour math with `\color` inside the LaTeX, because
+`***…***` does not reach it: `{\color{#f6c343}…}` for the accent and
+`{\color{#f4f7fb}…}` for white text in a grey table cell (in a deck with
+`class: invert`, `#2189db` and `#111923`). `\color` is a switch that colours
+everything after it in its group, so wrap the coloured part and the command
+together in braces, as shown. Inline math sets limits beside
+operators, which keeps a takeaway on one line. Start it with `\displaystyle`
+only when the limits must sit below.
+
+Older decks keep equations as SVG files in `assets/equations/`, with the
+`.tex` source beside each one (10pt `standalone`, converted with
+`dvisvgm --zoom=2.1`). Leave them as they are unless asked to convert a deck.
 Use ordinary prose for non-mathematical arrows or labels. 
 
-## Design schematic: binary contrasts
+## Design schematic: contrasts
 
 Every slide that establishes a binary contrast uses `<div class="cols
 contrast">` with exactly two child cells. This includes conceptual comparisons,
@@ -218,8 +244,22 @@ Markdown list; rows line up across the two columns. A plain paragraph after
 the list is the cell's verdict line, pinned to the bottom. Cells may also be `<figure>` elements for paired
 figures.
 
-Keep the two statements syntactically parallel. State the common language in
-both columns and mark only the minimal differing terms with `***word***`. Do not add modifier classes for contrasts.
+When one focal case answers two or more baselines (for example, a method
+that keeps one approach's strengths and another's), add a cell per baseline:
+the baselines come first and the focal case is the last cell. Only the last
+cell is tinted and divided from the rest. Write the column titles as the
+slide title, one span per cell, when they fit there. Otherwise put a
+`### Title` at the top of each cell.
+
+When the rows need labels (Data, Loss, Risk), write the contrast as a pipe
+table with the labels in its first column, the baseline next, and the focal
+case last, and put `<!-- _class: contrast -->` on the slide. The class sets the
+values in white body text, keeps the labels and headers small and grey, and
+tints and divides the last column. The title is then a claim, not the column
+names, since the table's header row names the columns.
+
+Keep corresponding statements syntactically parallel. State the common language in
+each column and mark only the minimal differing terms with `***word***`. Do not add modifier classes for contrasts.
 
 ## Spacing
 
@@ -233,22 +273,24 @@ components. Use the stack level that matches.
 Use one type scale with three sizes, defined in `theme/base.css`. Slides
 never set sizes:
 
-- title: 45px (every `# h1`: slide, cover, divider)
+- title: 45px (every `# h1`: slide, divider, and a cover over a picture). A text cover title is 60px and centred
 - body: 28px (body text; bold for `##`/`###` headings, claims, verdicts,
-  takeaways)
-- small: 22px, always grey (labels, captions, tables, explanations, sources,
-  cover byline)
+  takeaways; values in a `contrast` table)
+- small: 22px, always grey (labels, captions, ordinary tables, explanations, sources,
+  cover byline, inline code)
 
 Text uses one bold weight (`--bold`, 700), no uppercase or letter-spaced
 labels, and two font families from New Computer Modern, the same family as
 the PDF house style: New Computer Modern Sans Bold for headings (`#`, `##`, `###`),
 New Computer Modern Book for everything a viewer reads as text (body, bold phrases, verdicts,
-takeaways, labels, captions, tables, sources). These are the only treatments:
+takeaways, labels, captions, tables, sources), plus the system monospace for
+inline code. These are the only treatments:
 
 - title: white bold
-- body: white regular, or white bold
+- body: white regular (including values in a `contrast` table), or white bold
 - small: grey bold (labels, captions, table headers; accent colour on the
-  right of a contrast) or grey regular (explanations, table cells, sources, byline)
+  right of a contrast), grey regular (explanations, ordinary table cells, sources, byline),
+  or grey monospace (inline code, such as pseudocode comments)
 - italic `*word*` and bold `**word**` in the colour of the surrounding text
 - highlighted words `***word***`: accent colour (yellow on dark, blue on
   light), bold, any size
@@ -267,11 +309,17 @@ and inspect every slide after changing shared typography.
 
 ## Content rules
 
+- A talk tells one story with the four OCAR elements from the
+  `papers-and-proposals` skill: the opening (the problem), the challenge (the
+  question), the action (what was done and found), and the resolution (the
+  answer), in that order. An early slide states the question in its title,
+  and the last content slide answers it.
 - Plan about one slide per minute of the slot, and plan to speak for 65 to 75
   percent of the allotted time. One point per slide.
 - No more than two consecutive content slides without a figure or image.
 - A plain list carries at most three items. Longer parallel content goes in
-  `cols`.
+  `cols`. Pseudocode (the `pseudocode` skill) is exempt, since its steps are a
+  sequence, not parallel items.
 - End a talk with an acknowledgements slide that shows the people involved,
   with photos.
 - Titles and section dividers use sentence case: capitalize only the first
@@ -279,11 +327,11 @@ and inspect every slide after changing shared typography.
 - Numbers on slides have at most two significant digits; round before placing
   them. Never assert a magnitude beyond what is measured or sourced. When only
   one proof point exists, say so instead of generalizing from it.
-- A takeaway (`>`) sits at the same height on every slide, just above the
-  footer line, and is one line per slide. It adds an implication,
-  consequence, or decision; it never restates the title or summarizes the
-  body. If it has nothing to add, delete it. If it does not fit on one line,
-  cut it to the claim.
+- The title is the slide's takeaway: a one-line claim that states what the
+  slide shows. Slides have no takeaway band (`>`) by default. Add one only
+  when the user asks for it. It then sits just above the footer line, is
+  one line, adds an implication, consequence, or decision, and never
+  restates the title or summarizes the body.
 - A footer only cites what is on the slide (an image's source, a figure's
   paper, a quote's origin). Never use it for a disclaimer, caveat, or scope
   note. It fits on one line: cut the least essential entry rather than wrap.
@@ -331,13 +379,22 @@ and inspect every slide after changing shared typography.
 
 - Cite copyrighted images in the slide footer (rights holder, year).
 - People photos stay square; no cropping or circles.
+- Do not copy figures or other assets between decks. Reference each asset
+  where it first appeared, for example
+  `![bg](../prospective-learning/assets/old-deck-more-thanks.jpg)`. Copy
+  only when the asset must change for the new deck (a crop, a redraw), and
+  then keep the edited version in the new deck's `assets/`.
 
 ## Process
 
 - Speaker scripts (for example `companion.md`) change only when the user asks,
   even when slides are reordered or removed.
 - Do not build PDFs (or PNG exports) of a deck unless the user asks. The
-  deliverable is `deck.md` and its rendered `deck.html`.
+  deliverable is `deck.md` and its rendered `deck.html`. When asked, write
+  the PDF to `<deck>/deck.pdf` with `npx marp <deck>/deck.md --pdf --html
+  --allow-local-files --theme-set theme/base.css -o <deck>/deck.pdf`. Never
+  commit a PDF: the decks repository's `.gitignore` has `*.pdf`, and a new
+  decks repository gets the same line.
 - Never edit an `AGENTS.md`. Each one is a symlink to the `CLAUDE.md` beside
   it; edit that `CLAUDE.md` instead. A new deck folder that needs local rules
   gets `CLAUDE.md` plus `ln -s CLAUDE.md AGENTS.md`.
@@ -346,8 +403,9 @@ and inspect every slide after changing shared typography.
   every commit; it lists any tracked file over 500 KB. If a big file was
   committed but not pushed, rewrite those commits before pushing.
 - For live rebuilds while editing, run
-  `npx marp --watch --html --allow-local-files --theme-set theme/base.css
-  <deck>/deck.md`.
+  `npx marp --watch --html --allow-local-files --theme-set theme/base.css --
+  <deck>/deck.md`. The `--` is required: `--theme-set` otherwise consumes the
+  deck path and Marp exits without rendering.
 
 ## Figures
 
