@@ -129,9 +129,10 @@ def report(meta, rows, summary):
              f"`{','.join(meta['panel'])}` · {summary['All']['n']} planted flaws in {meta['drafts']} drafts · "
              f"{meta['minutes']} min" + (" · no control" if not meta["control"] else ""),
              "",
-             "Reviewed by: " + ", ".join(f"`{','.join(ms) or 'none'}` ({n})" for ms, n in meta["reviewers"]) + ".",
+             "Reviewed by: " + (", ".join(f"`{','.join(ms) or 'none'}` ({n})" for ms, n in meta["reviewers"])
+                                or "no model, since every review failed") + ".",
              *(["", "**Warning:** some reviews did not use the panel asked for, so do not compare this run with one that did."]
-               if any(set(ms) != set(meta["panel"]) for ms, _ in meta["reviewers"]) else []),
+               if not meta["reviewers"] or any(set(ms) != set(meta["panel"]) for ms, _ in meta["reviewers"]) else []),
              "",
              "| Tier | Raised | Reported | Right tier (of reported) | Lost at vote | Control flagged |",
              "|---|---|---|---|---|---|"]

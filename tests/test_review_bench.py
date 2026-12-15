@@ -1,10 +1,20 @@
 import json
+import sys
 import unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# review-bench loads unified-review and its runtime module, which reads the model
+# CLIs' paths once, on import. Drop both afterwards, so test_unified_review loads
+# its own copies with its fake CLIs in place.
+LOADED = ("unified_review", "unified_review_runtime")
+before = {name: sys.modules.pop(name, None) for name in LOADED}
 rb = SourceFileLoader("review_bench", str(ROOT / "bin" / "review-bench")).load_module()
+for name, mod in before.items():
+    sys.modules.pop(name, None)
+    if mod:
+        sys.modules[name] = mod
 
 
 class Bench(unittest.TestCase):
@@ -82,6 +92,9 @@ class Bench(unittest.TestCase):
                 "control": True, "failed": [], "reviewers": got}
         md = rb.report(meta, [], rb.summarize([]))
         self.assertIn("Reviewed by: `gpt` (2), `gpt,argon` (1).", md)
+        self.assertIn("**Warning:**", md)
+        md = rb.report({**meta, "reviewers": []}, [], rb.summarize([]))  # every review failed
+        self.assertIn("Reviewed by: no model", md)
         self.assertIn("**Warning:**", md)
 
 
