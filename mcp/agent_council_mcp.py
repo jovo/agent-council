@@ -45,7 +45,7 @@ TOOLS = [
                     "job id: call review_status with it. The review writes notes/review.md beside the draft.",
      "inputSchema": {"type": "object", "properties": {
          "file": {"type": "string", "description": "Absolute path of the draft to review."},
-         "panel": {"type": "string", "description": "Reviewers, comma-separated, e.g. 'gpt,argon'. Omit for the default."},
+         "panel": {"type": "string", "description": "Reviewers, comma-separated, e.g. 'gpt,neon'. Omit for the default."},
          "focus": {"type": "string", "description": "Extra focus for the reviewers."},
          "context": {"type": "array", "items": {"type": "string"},
                      "description": "Absolute paths of supporting files the panel reads but does not review."},

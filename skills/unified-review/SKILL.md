@@ -48,10 +48,10 @@ footnote mark, new formatting, new table cells) are listed for the user to make
 by hand. A PDF comes back through make-pdf.
 
 The default is three models from three labs: `gpt` (GPT-5.6 Luna, low
-effort, via codex) and `argon` (Gemini 4 Argon Medium, via agy on the user's Google account)
+effort, via codex) and `neon` (Gemini 4 Neon Medium, via agy on the user's Google account)
 review, and Claude Opus mediates without reviewing. `-p` names the reviewers:
-short names `argon`, `claude` (Sonnet), `gpt` (GPT-5.6 Luna, low effort),
-`gemini` (Gemini 3.8 Flash Low), `grok`, or `harness:model[@effort]`. `-p gpt`
+short names `neon`, `claude` (Sonnet), `gpt` (GPT-5.6 Luna, low effort),
+`gemini` (Gemini 4 Hydrogen Low), `grok`, `argon` (Gemini 4 Argon Medium, Enterprise plans only), or `harness:model[@effort]`. `-p gpt`
 reviews with one model alone, with no vote and no mediator. Two or more
 reviewers always get the mediator as one more model, so a review never starts on
 two models. A Claude reviewer is left off such a panel, since Claude mediates:
@@ -152,7 +152,7 @@ and new. Report these counts to the user before the findings.
 - Output goes to a run folder under `~/.local/share/unified-review/runs/`, not
   the project (the last line of stdout is the path to `unified.md`). It holds:
   `unified.md`, `factcheck.md` (with `--verify`), each panelist's raw review
-  (`review-gpt.md`, `review-argon.md`, and so on), votes, the mediator's reply
+  (`review-gpt.md`, `review-neon.md`, and so on), votes, the mediator's reply
   (`mediation.txt`), `results.json` (findings, votes, groups, rulings,
   timings), and `*.err` logs. The line before the last is `Notes: <path>`, the
   notes file. The last line of stdout is the path to `unified.md`.

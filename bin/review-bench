@@ -104,7 +104,7 @@ def match(results, text, passage, signals):
 
 
 def reviewers(done):
-    """How many reviews each set of models made, most first: [["gpt", "argon"], 12], ..."""
+    """How many reviews each set of models made, most first: [["gpt", "neon"], 12], ..."""
     sets = Counter(tuple(res.get("reviewers_ok") or []) for res, _ in done.values() if res is not None)
     return [[list(ms), n] for ms, n in sets.most_common()]
 
